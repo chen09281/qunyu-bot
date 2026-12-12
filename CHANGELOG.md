@@ -1,5 +1,15 @@
 # 版本记录
 
+## 未发布 · 2026-12-12
+
+- **社交链接跨群解析与分段投递优化**：跨群共享社交链接解析流水线与结果缓存（`src/link-pipeline.mjs`、`src/link-result-cache.mjs`），按消息段跟踪 QQ 投递回执与重试（`src/link-delivery.mjs`），限制并发解析、视频转码与媒体缓存保留，并在后台控制台展示队列、缓存与发送结果。
+- **双引擎以图搜图与多轮工具调用**：新增视觉识图后置联网检索与双引擎以图搜图工具（支持 Google Lens / SearchApi.io 与百度识图浏览器上传兜底，`src/reverse-image-search.mjs`）；支持多轮工具调用循环、快轨平台查询、沙箱浏览器检索（`src/agent-tools.mjs`、`src/browser-agent.mjs`）以及 QQ 纯文本回复规范化（剥离残留 Markdown 标记）。
+- **个人健康管家与 Apple Watch 同步闭环**：新增 Apple Watch 昨日数据上传快捷指令、原生 iOS 同步 App 与每日健康报告/AI 建议私聊推送（`src/health-planner/watch-day.mjs`、`src/health-planner/watch-report.mjs`、`src/health-planner/monitor/`），支持无域名 IP HTTPS 同步及单向写回 Apple 健康。
+- **多层级权限体系与日志脱敏诊断**：管理控制台新增 5 级角色权限控制（RBAC）与工作区账号生命周期管理（`src/workspace-accounts.mjs`），健康数据访问锁定至所有者；日志详情新增仅限所有者可见的脱敏错误诊断信息。
+- **抖音滑块人工验证与代理兜底**：新增抖音 Xvfb 持久化会话、可选 SOCKS5 代理、辅助滑块验证码裁剪与全高对齐辅助线交互界面，并在代理故障时支持串行官方直连兜底；B 站链接解析绕过 PCDN 节点以提升速度。
+- **NapCat 登录态保活与辅助登录升级**：解耦 Docker 与宿主机原生 NapCat 运行模式，新增反向 WebSocket、熔断恢复、QQ 掉线诊断邮件通知、可选短信验证登录及官方 LinuxQQ 临时图形授信快速登录（`src/qq-sms-login.mjs`、`scripts/qq-gui-auth.sh`）；取消固定 `botId` 限制，自动适配当前登录 QQ 账号。
+- **开源导出校验修复**：在 `scripts/export-opensource.mjs` 的安全白名单中补充 Chrome 134 UA 版本号（`134.0.0.0`），避免被误判为未授权公网 IP。
+
 ## 未发布 · 2026-11-18
 
 - **输入端多模态与富上下文增强**：新增合并转发消息递归读取总结（`src/forward-reader.mjs`）；新增文件附件内容提取，支持 `.txt` / `.md` / `.csv` / `.json` / `.docx` / `.xlsx` / `.pdf`（`src/file-reader.mjs` 与 `src/file-reader-worker.py`）；新增语音消息 ASR 自动转写问答（`src/voice-asr.mjs`）；新增通用网页 / GitHub 仓库速读指令（`/读网页`、`/总结网页`、`/读仓库`，`src/web-summary.mjs`）。
