@@ -47,22 +47,77 @@ export function completionOptions(config) {
     ...(config.maxTokensUnlimited ? {} : { max_tokens: config.maxTokens })
   };
 }
+function normalizeChatMessage(message, config) {
+  if (message.role === 'tool') {
+    const text = typeof message.content === 'string' ? message.content
+      : Array.isArray(message.content) ? message.content.filter(p => p.type === 'text').map(p => p.text).join('\n')
+      : JSON.stringify(message.content ?? '');
+    return { role: 'tool', tool_call_id: String(message.tool_call_id || ''), content: text };
+  }
+  if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+    return {
+      role: 'assistant',
+      content: typeof message.content === 'string' && message.content ? message.content : null,
+      tool_calls: message.tool_calls,
+      ...(typeof message.reasoning_content === 'string' && message.reasoning_content ? { reasoning_content: message.reasoning_content } : {})
+    };
+  }
+  if (config.apiProvider === 'kimi' && Array.isArray(message.content)) {
+    return { ...message, content: message.content.map(part => {
+      if (part.type !== 'image_url') return part;
+      if (!/^data:image\//.test(part.image_url?.url || '')) throw Error('Kimi 图片需要先下载到本地，当前图片读取失败，请重新发送原图');
+      return { type: 'image_url', image_url: { url: part.image_url.url } };
+    }) };
+  }
+  return message;
+}
+function normalizeResponsesInput(messages) {
+  const input = [];
+  for (const message of messages) {
+    if (message.role === 'tool') {
+      const output = typeof message.content === 'string' ? message.content
+        : Array.isArray(message.content) ? message.content.map(part =>
+          part.type === 'text' ? { type: 'input_text', text: part.text }
+            : { type: 'input_image', image_url: part.image_url.url, detail: part.image_url.detail || 'low' })
+        : JSON.stringify(message.content ?? '');
+      input.push({ type: 'function_call_output', call_id: String(message.tool_call_id || ''), output });
+      continue;
+    }
+    if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+      if (typeof message.content === 'string' && message.content.trim()) {
+        input.push({ role: 'assistant', content: [{ type: 'output_text', text: message.content }] });
+      }
+      for (const tc of message.tool_calls) {
+        input.push({
+          type: 'function_call',
+          call_id: String(tc.id || ''),
+          name: String(tc.function?.name || ''),
+          arguments: typeof tc.function?.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function?.arguments ?? {})
+        });
+      }
+      continue;
+    }
+    input.push({
+      role: message.role,
+      content: typeof message.content === 'string' ? message.content : message.content.map(part =>
+        part.type === 'text' ? { type: message.role === 'assistant' ? 'output_text' : 'input_text', text: part.text }
+          : { type: 'input_image', image_url: part.image_url.url, detail: part.image_url.detail || 'high' })
+    });
+  }
+  return input;
+}
 export function completionRequest(config, messages, tools = [], stream = true) {
-  if (config.apiProvider === 'kimi') messages = messages.map(message => ({ ...message, content: Array.isArray(message.content) ? message.content.map(part => {
-    if (part.type !== 'image_url') return part;
-    if (!/^data:image\//.test(part.image_url?.url || '')) throw Error('Kimi 图片需要先下载到本地，当前图片读取失败，请重新发送原图');
-    return { type: 'image_url', image_url: { url: part.image_url.url } };
-  }) : message.content }));
-  if (config.modelProtocol !== 'responses') return { path: '/chat/completions', body: {
-    model: config.model, messages, ...completionOptions(config), stream,
-    ...(stream ? { stream_options: { include_usage: true } } : {}),
-    ...(tools.length ? { tools, tool_choice: 'auto' } : {})
-  } };
+  if (config.modelProtocol !== 'responses') {
+    const normalized = messages.map(message => normalizeChatMessage(message, config));
+    return { path: '/chat/completions', body: {
+      model: config.model, messages: normalized, ...completionOptions(config), stream,
+      ...(stream ? { stream_options: { include_usage: true } } : {}),
+      ...(tools.length ? { tools, tool_choice: 'auto' } : {})
+    } };
+  }
   return { path: '/responses', body: {
     model: config.model, store: false, stream,
-    input: messages.map(message => ({ role: message.role, content: typeof message.content === 'string' ? message.content : message.content.map(part =>
-      part.type === 'text' ? { type: message.role === 'assistant' ? 'output_text' : 'input_text', text: part.text }
-        : { type: 'input_image', image_url: part.image_url.url, detail: part.image_url.detail || 'high' }) })),
+    input: normalizeResponsesInput(messages),
     ...(config.openaiReasoningEffort && config.openaiReasoningEffort !== 'auto' ? { reasoning: { effort: config.openaiReasoningEffort } } : {}),
     ...(config.maxTokensUnlimited ? {} : { max_output_tokens: config.maxTokens }),
     ...((config.nativeWebSearch || tools.length) ? { tools: [...(config.nativeWebSearch ? [{ type: 'web_search' }] : []), ...tools.map(tool => ({ type: 'function', ...tool.function, strict: false }))], tool_choice: 'auto' } : {})

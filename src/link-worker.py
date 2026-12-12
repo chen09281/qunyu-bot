@@ -22,10 +22,12 @@ import sys
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from functools import lru_cache
 from email.utils import parsedate_to_datetime
 from http.cookiejar import Cookie, CookieJar, MozillaCookieJar
 from html.parser import HTMLParser
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse, parse_qs, unquote, urlencode
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler, HTTPCookieProcessor, HTTPHandler, HTTPSHandler
 
@@ -75,25 +77,37 @@ def proxy_public_addresses(host, port, resolver, timeout=15):
     if literal:
         family = socket.AF_INET if literal.version == 4 else socket.AF_INET6
         return public_addresses([(family, socket.SOCK_STREAM, 0, '', (str(literal), port))])
-    for record_type, family in [('A', socket.AF_INET), ('AAAA', socket.AF_INET6)]:
-        request = Request('https://1.1.1.1/dns-query?' + urlencode({'name': host, 'type': record_type}),
-                          headers={'Accept': 'application/dns-json'})
-        with resolver.open(request, timeout=timeout) as response:
-            data = response.read(65537)
-        if len(data) > 65536:
-            raise ParseError('network')
-        payload = json.loads(data)
-        if payload.get('Status') != 0:
-            raise ParseError('network')
-        addresses = []
-        for answer in payload.get('Answer') or []:
-            if answer.get('type') == (1 if record_type == 'A' else 28):
-                ip = ipaddress.ip_address(answer['data'])
-                if ip.version != (4 if record_type == 'A' else 6):
-                    raise ParseError('network')
-                addresses.append((family, socket.SOCK_STREAM, 0, '', (str(ip), port)))
-        if addresses:
-            return public_addresses(addresses)
+    doh_endpoints = ('https://1.1.1.1/dns-query', 'https://8.8.8.8/resolve')
+    for endpoint in doh_endpoints:
+        for record_type, family in [('A', socket.AF_INET), ('AAAA', socket.AF_INET6)]:
+            request = Request(endpoint + '?' + urlencode({'name': host, 'type': record_type}),
+                              headers={'Accept': 'application/dns-json'})
+            try:
+                with resolver.open(request, timeout=timeout) as response:
+                    data = response.read(65537)
+            except ParseError as error:
+                if error.code == 'blocked':
+                    raise
+                continue
+            except Exception:
+                continue
+            if len(data) > 65536:
+                continue
+            try:
+                payload = json.loads(data)
+            except ValueError:
+                continue
+            if payload.get('Status') != 0:
+                continue
+            addresses = []
+            for answer in payload.get('Answer') or []:
+                if answer.get('type') == (1 if record_type == 'A' else 28):
+                    ip = ipaddress.ip_address(answer['data'])
+                    if ip.version != (4 if record_type == 'A' else 6):
+                        raise ParseError('network')
+                    addresses.append((family, socket.SOCK_STREAM, 0, '', (str(ip), port)))
+            if addresses:
+                return public_addresses(addresses)
     raise ParseError('network')
 
 
@@ -209,17 +223,27 @@ def metadata_cookies(path):
     return jar
 
 
-def read_public(url, limit, accept='*/*', headers=None):
-    request = Request(safe_url(url), headers={'User-Agent': agent, 'Accept': accept, **(headers or {})})
-    with opener.open(request, timeout=15) as response:
+def read_public(url, limit, accept='*/*', headers=None, data=None, method=None, timeout=None):
+    host = (urlparse(safe_url(url)).hostname or '').lower()
+    if timeout is None:
+        if host.endswith('amemv.com'):
+            timeout = 6
+        elif host.endswith('iesdouyin.com') or limit == 0:
+            timeout = 8
+        else:
+            timeout = 15
+    request = Request(url, data=data, method=method, headers={'User-Agent': agent, 'Accept': accept, **(headers or {})})
+    with opener.open(request, timeout=timeout) as response:
         safe_url(response.url)
+        if limit == 0:
+            return b'', response.headers.get('Content-Type', ''), response.url
         size = int(response.headers.get('Content-Length') or 0)
         if size > limit:
             raise ParseError('size')
-        data = response.read(limit + 1)
-        if len(data) > limit:
+        body = response.read(limit + 1)
+        if len(body) > limit:
             raise ParseError('size')
-        return data, response.headers.get('Content-Type', ''), response.url
+        return body, response.headers.get('Content-Type', ''), response.url
 
 
 class Metadata(HTMLParser):
@@ -286,7 +310,7 @@ def bilibili_url(url):
     parsed = urlparse(safe_url(url))
     host = (parsed.hostname or '').lower()
     if host == 'b23.tv' or host.endswith('.b23.tv'):
-        _, _, url = read_public(url, 2 * 1024 * 1024, 'text/html', {'User-Agent': mobile_agent})
+        _, _, url = read_public(url, 0, 'text/html', {'User-Agent': mobile_agent})
         parsed = urlparse(safe_url(url))
         host = (parsed.hostname or '').lower()
     if host != 'bilibili.com' and not host.endswith('.bilibili.com'):
@@ -478,65 +502,74 @@ def douyin_item_info(item, video_id):
     streams += [(video.get(key) or {}, video) for key in ('play_addr_h264', 'play_addr', 'play_addr_lowbr')]
     seen = set()
     for address, stream in streams:
+        candidates = []
         for url in address.get('url_list') or []:
             if not isinstance(url, str) or url in seen:
                 continue
-            safe_url(url); seen.add(url)
-            info['formats'].append({'format_id': f'douyin-{len(seen)}', 'url': url, 'ext': 'mp4',
-                                    'width': address.get('width') or video.get('width'), 'height': address.get('height') or video.get('height'),
-                                    'filesize': positive(address.get('data_size')) or None,
-                                    'tbr': positive(stream.get('bit_rate')) / 1000 or None,
-                                    'vcodec': 'hevc' if stream.get('is_h265') else 'h264', 'acodec': 'aac'})
+            safe_url(url)
+            seen.add(url)
+            candidates.append(url)
+        if not candidates:
+            continue
+        info['formats'].append({'format_id': f'douyin-{len(info["formats"]) + 1}', 'url': candidates[0],
+                                'backup_urls': candidates[1:4], 'ext': 'mp4',
+                                'width': address.get('width') or video.get('width'), 'height': address.get('height') or video.get('height'),
+                                'filesize': positive(address.get('data_size')) or None,
+                                'tbr': positive(stream.get('bit_rate')) / 1000 or None,
+                                'vcodec': 'hevc' if stream.get('is_h265') else 'h264', 'acodec': 'aac'})
     if not info['formats']:
         raise ParseError('format')
     return info
 
 
+def _douyin_share_page(video_id, no_cache=False):
+    headers = {'User-Agent': mobile_agent, **({'Cache-Control': 'no-cache'} if no_cache else {})}
+    data, _, _ = read_public(f'https://www.iesdouyin.com/share/video/{video_id}', 4 * 1024 * 1024, 'text/html', headers)
+    page = data.decode('utf-8', errors='replace')
+    match = re.search(r'(?:window\.)?_ROUTER_DATA\s*=\s*', page)
+    value = None
+    try:
+        if match:
+            value = json.JSONDecoder().raw_decode(page[match.end():].lstrip())[0]
+        else:
+            render = re.search(r'<script[^>]*\bid=["\']RENDER_DATA["\'][^>]*>(.*?)</script>', page, re.S)
+            if render:
+                value = json.loads(unquote(render.group(1)))
+    except (ValueError, TypeError):
+        pass
+    return find_douyin_item(value, video_id)
+
+
 def douyin_info(url):
     video_id = douyin_id(url)
     if not video_id:
-        _, _, final = read_public(url, 2 * 1024 * 1024, 'text/html')
+        _, _, final = read_public(url, 0, 'text/html', {'User-Agent': mobile_agent})
         video_id = douyin_id(final)
     if not video_id:
         raise ParseError('unsupported')
-    # Ordinary public mobile API, without sending browser credentials to an unrelated host.
-    try:
-        data, _, _ = read_public(f'https://api5-normal-c-hl.amemv.com/aweme/v1/feed/?aweme_id={video_id}&aid=1128',
-                                 4 * 1024 * 1024, 'application/json', {'User-Agent': mobile_agent})
-        item = find_douyin_item(json.loads(data), video_id)
-        if item:
-            return douyin_item_info(item, video_id)
-    except Exception as error:
-        if isinstance(error, ParseError) and error.code in ('blocked', 'size', 'login'):
-            raise
-    # The public share endpoint sometimes returns a shell without this work's data.
-    # Retry that read once; an empty shell is not evidence that saved login expired.
+    # 优先请求更快的 iesdouyin 分享页，失败或返回空壳后再回退 amemv 接口与重试，显著降低常态延迟。
     last_error = None
     for attempt in range(2):
         try:
-            data, _, _ = read_public(f'https://www.iesdouyin.com/share/video/{video_id}', 4 * 1024 * 1024,
-                                     'text/html', {'User-Agent': mobile_agent, **({'Cache-Control': 'no-cache'} if attempt else {})})
+            item = _douyin_share_page(video_id, no_cache=bool(attempt))
+            if item:
+                return douyin_item_info(item, video_id)
+            last_error = None
         except Exception as error:
-            if isinstance(error, ParseError) and error.code in ('blocked', 'size'):
+            if isinstance(error, ParseError) and error.code in ('blocked', 'size', 'login'):
                 raise
             last_error = error
-            continue
-        page = data.decode('utf-8', errors='replace')
-        match = re.search(r'(?:window\.)?_ROUTER_DATA\s*=\s*', page)
-        value = None
-        try:
-            if match:
-                value = json.JSONDecoder().raw_decode(page[match.end():].lstrip())[0]
-            else:
-                render = re.search(r'<script[^>]*\bid=["\']RENDER_DATA["\'][^>]*>(.*?)</script>', page, re.S)
-                if render:
-                    value = json.loads(unquote(render.group(1)))
-        except (ValueError, TypeError):
-            pass
-        item = find_douyin_item(value, video_id)
-        if item:
-            return douyin_item_info(item, video_id)
-        last_error = None
+        if attempt == 0:
+            try:
+                data, _, _ = read_public(f'https://api5-normal-c-hl.amemv.com/aweme/v1/feed/?aweme_id={video_id}&aid=1128',
+                                         4 * 1024 * 1024, 'application/json', {'User-Agent': mobile_agent})
+                item = find_douyin_item(json.loads(data), video_id)
+                if item:
+                    return douyin_item_info(item, video_id)
+            except Exception as error:
+                if isinstance(error, ParseError) and error.code in ('blocked', 'size', 'login'):
+                    raise
+                last_error = last_error or error
     raise ParseError(error_code(last_error) if last_error else 'upstream_empty')
 
 
@@ -938,24 +971,306 @@ def download_images(info, directory, max_bytes=MAX_LINK_MEDIA_BYTES, platform=''
     return images
 
 
-def twitter_info(url, allow_video=True):
-    from yt_dlp.jsinterp import js_number_to_string
-    from yt_dlp.utils import unified_timestamp
-    target = urlparse(safe_url(url))
-    if target.hostname == 't.co':
-        _, _, url = read_public(url, 2 * 1024 * 1024, 'text/html')
+TWITTER_BEARER = 'AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA'
+TWITTER_MIRRORS = ('fxtwitter.com', 'vxtwitter.com', 'fixupx.com', 'fixvx.com', 'twittpr.com', 'girlcockx.com', 'xcancel.com')
+
+
+def _js_base36(number):
+    """Fallback matching JS Number(number).toString(36) when yt_dlp.jsinterp is unavailable."""
+    digits = '0123456789abcdefghijklmnopqrstuvwxyz'
+    if not math.isfinite(number) or number < 0:
+        return ''
+    if number == 0:
+        return '0'
+    delta = 0.5 * math.ulp(number)
+    integer = int(number)
+    frac = number - integer
+    int_digits = []
+    if integer == 0:
+        int_digits.append(0)
+    else:
+        q = integer
+        while q > 0:
+            int_digits.append(q % 36)
+            q //= 36
+        int_digits.reverse()
+    if frac <= delta:
+        return ''.join(digits[d] for d in int_digits)
+    frac_digits = []
+    while True:
+        frac *= 36
+        delta *= 36
+        d = int(frac)
+        frac -= d
+        if frac <= delta or 1 - frac <= delta:
+            if frac >= 0.5:
+                d += 1
+            frac_digits.append(d)
+            break
+        frac_digits.append(d)
+        if len(frac_digits) > 32:
+            break
+    carry = 0
+    for idx in range(len(frac_digits) - 1, -1, -1):
+        val = frac_digits[idx] + carry
+        carry, frac_digits[idx] = divmod(val, 36)
+    if carry:
+        for idx in range(len(int_digits) - 1, -1, -1):
+            val = int_digits[idx] + carry
+            carry, int_digits[idx] = divmod(val, 36)
+        if carry:
+            int_digits.insert(0, carry)
+    return ''.join(digits[d] for d in int_digits) + '.' + ''.join(digits[d] for d in frac_digits)
+
+
+def twitter_token(tweet_id):
+    value = (int(tweet_id) / 1e15) * math.pi
+    try:
+        from yt_dlp.jsinterp import js_number_to_string
+        text = js_number_to_string(value, 36)
+    except ImportError:
+        text = _js_base36(value)
+    return text.translate(str.maketrans('', '', '0.'))
+
+
+def _twitter_timestamp(value):
+    if not value:
+        return None
+    try:
+        from yt_dlp.utils import unified_timestamp
+        ts = unified_timestamp(value)
+        if ts is not None:
+            return ts
+    except ImportError:
+        pass
+    text = str(value).strip()
+    try:
+        return int(datetime.fromisoformat(text.replace('Z', '+00:00')).timestamp())
+    except ValueError:
+        pass
+    try:
+        return int(parsedate_to_datetime(text).timestamp())
+    except (TypeError, ValueError):
+        return None
+
+
+def _expand_tco_url(url):
+    for _ in range(3):
         target = urlparse(safe_url(url))
-    if (target.hostname or '').removeprefix('www.').removeprefix('mobile.').removeprefix('m.') not in ('x.com', 'twitter.com'):
+        if (target.hostname or '').lower().removeprefix('www.') != 't.co':
+            return url
+        data, _, final_url = read_public(url, 2 * 1024 * 1024, 'text/html')
+        if final_url and (urlparse(safe_url(final_url)).hostname or '').lower().removeprefix('www.') != 't.co':
+            url = final_url
+            continue
+        body = data.decode('utf-8', errors='replace')
+        next_url = None
+        for pattern in (
+            r'<meta\b[^>]*http-equiv\s*=\s*["\']?refresh["\']?[^>]*content\s*=\s*["\'][^"\']*?\burl\s*=\s*([^"\'>\s]+)',
+            r'<meta\b[^>]*content\s*=\s*["\'][^"\']*?\burl\s*=\s*([^"\'>\s]+)[^>]*http-equiv\s*=\s*["\']?refresh["\']?',
+            r'location\.replace\(\s*["\']([^"\']+)["\']\s*\)',
+            r'<title>\s*(https?://[^<\s]+)\s*</title>',
+        ):
+            found = re.search(pattern, body, re.I)
+            if found:
+                candidate = html.unescape(found.group(1)).replace('\\/', '/').strip()
+                if candidate.startswith(('http://', 'https://')):
+                    next_url = safe_url(candidate)
+                    break
+        if not next_url or next_url == url:
+            break
+        url = next_url
+    return url
+
+
+def _twitter_cookie_tokens():
+    tokens = {}
+    for handler in getattr(opener, 'handlers', ()):
+        jar = getattr(handler, 'cookiejar', None)
+        if not jar:
+            continue
+        for cookie in jar:
+            domain = (cookie.domain or '').lstrip('.').lower()
+            if domain in ('x.com', 'twitter.com') or domain.endswith(('.x.com', '.twitter.com')):
+                if cookie.name in ('auth_token', 'ct0') and cookie.value:
+                    tokens[cookie.name] = cookie.value
+    return tokens
+
+
+def _twitter_syndication_payload(tweet_id):
+    token = twitter_token(tweet_id)
+    last_error = None
+    for query in ({'id': tweet_id, 'token': token, 'lang': 'en'}, {'id': tweet_id, 'token': token}):
+        try:
+            data, _, _ = read_public('https://cdn.syndication.twimg.com/tweet-result?' + urlencode(query),
+                                     2 * 1024 * 1024, 'application/json', {'User-Agent': 'Googlebot'})
+            payload = json.loads(data)
+        except ParseError as error:
+            if error.code == 'blocked':
+                raise
+            last_error = error
+            break
+        except Exception as error:
+            last_error = error
+            continue
+        if isinstance(payload, dict):
+            if payload.get('id_str') and payload.get('id_str') != tweet_id:
+                raise ParseError('unavailable')
+            if payload.get('id_str') == tweet_id and payload.get('__typename') != 'TweetTombstone':
+                return payload, None
+    return None, last_error
+
+
+def _twitter_graphql_tweet(tweet_id):
+    cookies = _twitter_cookie_tokens()
+    headers = {'Authorization': f'Bearer {TWITTER_BEARER}'}
+    if cookies.get('auth_token') and cookies.get('ct0'):
+        headers.update({'x-csrf-token': cookies['ct0'], 'x-twitter-auth-type': 'OAuth2Session'})
+    else:
+        guest_token = ''
+        for activate_url in ('https://api.x.com/1.1/guest/activate.json', 'https://api.twitter.com/1.1/guest/activate.json'):
+            try:
+                data, _, _ = read_public(activate_url, 256 * 1024, 'application/json',
+                                         {'Authorization': f'Bearer {TWITTER_BEARER}'}, data=b'', method='POST')
+                guest_token = (json.loads(data) or {}).get('guest_token') or ''
+                if guest_token:
+                    break
+            except ParseError as error:
+                if error.code == 'blocked':
+                    raise
+            except Exception:
+                continue
+        if not guest_token:
+            return None
+        headers['x-guest-token'] = guest_token
+    variables = json.dumps({'tweetId': tweet_id, 'withCommunity': False, 'includePromotedContent': False, 'withVoice': False}, separators=(',', ':'))
+    features = json.dumps({
+        'creator_subscriptions_tweet_preview_api_enabled': True,
+        'communities_web_enable_tweet_community_results_fetch': True,
+        'c9s_tweet_anatomy_moderator_badge_enabled': True,
+        'articles_preview_enabled': True,
+        'responsive_web_edit_tweet_api_enabled': True,
+        'graphql_is_translatable_rweb_tweet_is_translatable_enabled': True,
+        'view_counts_everywhere_api_enabled': True,
+        'longform_notetweets_consumption_enabled': True,
+        'responsive_web_twitter_article_tweet_consumption_enabled': True,
+        'tweet_awards_web_tipping_enabled': False,
+        'creator_subscriptions_quote_tweet_preview_api_enabled': False,
+        'freedom_of_speech_not_reach_fetch_enabled': True,
+        'standardized_nudges_misinfo': True,
+        'tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled': True,
+        'rweb_video_timestamps_enabled': True,
+        'longform_notetweets_rich_text_read_enabled': True,
+        'longform_notetweets_inline_media_enabled': True,
+        'responsive_web_enhance_cards_enabled': False,
+        'responsive_web_graphql_exclude_directive_enabled': True,
+        'verified_phone_label_enabled': False,
+        'responsive_web_graphql_skip_user_profile_image_extensions_enabled': False,
+        'responsive_web_graphql_timeline_navigation_enabled': True,
+    }, separators=(',', ':'))
+    field_toggles = json.dumps({'withArticleRichContentState': True, 'withArticlePlainText': False, 'withGrokAnalyze': False, 'withDisallowedReplyControls': False}, separators=(',', ':'))
+    params = urlencode({'variables': variables, 'features': features, 'fieldToggles': field_toggles})
+    for host in ('api.x.com', 'api.twitter.com'):
+        try:
+            data, _, _ = read_public(f'https://{host}/graphql/0hWvDhmW8YQ-S_ib3azIrw/TweetResultByRestId?{params}',
+                                     2 * 1024 * 1024, 'application/json', headers)
+            body = json.loads(data)
+        except ParseError as error:
+            if error.code == 'blocked':
+                raise
+            continue
+        except Exception:
+            continue
+        node = (((body.get('data') or {}).get('tweetResult') or {}).get('result')) if isinstance(body, dict) else None
+        if isinstance(node, dict) and node.get('__typename') == 'TweetWithVisibilityResults':
+            node = node.get('tweet')
+        if not isinstance(node, dict) or node.get('__typename') in ('TweetTombstone', 'TweetUnavailable'):
+            continue
+        legacy = node.get('legacy') or {}
+        if str(node.get('rest_id') or legacy.get('id_str') or '') != tweet_id:
+            continue
+        user_node = ((node.get('core') or {}).get('user_results') or {}).get('result') or {}
+        user_legacy = user_node.get('legacy') or {}
+        user_core = user_node.get('core') or {}
+        user_avatar = (user_node.get('avatar') or {}).get('image_url') or user_legacy.get('profile_image_url_https') or user_legacy.get('profile_image_url')
+        note_text = (((node.get('note_tweet') or {}).get('note_tweet_results') or {}).get('result') or {}).get('text')
+        ext_media = (legacy.get('extended_entities') or {}).get('media') or (legacy.get('entities') or {}).get('media') or []
+        return {
+            'id_str': tweet_id,
+            'text': note_text or legacy.get('full_text') or legacy.get('text') or '',
+            'entities': legacy.get('entities') or {},
+            'mediaDetails': ext_media,
+            'created_at': legacy.get('created_at'),
+            'user': {
+                'name': user_core.get('name') or user_legacy.get('name') or '',
+                'screen_name': user_core.get('screen_name') or user_legacy.get('screen_name') or '',
+                'profile_image_url_https': user_avatar or '',
+            },
+        }
+    return None
+
+
+def _twitter_oembed_tweet(tweet_id, screen_name=''):
+    candidates = [f'https://x.com/{screen_name}/status/{tweet_id}'] if screen_name and screen_name != 'i' else []
+    candidates.append(f'https://x.com/i/status/{tweet_id}')
+    payload = None
+    for candidate in candidates:
+        try:
+            data, _, _ = read_public('https://publish.twitter.com/oembed?' + urlencode({
+                'url': candidate, 'omit_script': 'true'
+            }), 512 * 1024, 'application/json')
+            parsed = json.loads(data)
+            if isinstance(parsed, dict) and parsed.get('html'):
+                payload = parsed
+                break
+        except ParseError as error:
+            if error.code == 'blocked':
+                raise
+        except Exception:
+            continue
+    if not isinstance(payload, dict):
+        return None
+    canonical = str(payload.get('url') or '')
+    if not re.search(rf'/status(?:es)?/{re.escape(tweet_id)}(?:$|[/?#])', canonical):
+        return None
+    raw_html = str(payload.get('html') or '')
+    para = re.search(r'<p\b[^>]*>(.*?)</p>', raw_html, re.S | re.I)
+    if not para:
+        return None
+    text = re.sub(r'<br\s*/?>', '\n', para.group(1), flags=re.I)
+    text = re.sub(r'<[^>]+>', '', text)
+    text = clean(text, 1000)
+    if not text:
+        return None
+    return {
+        'id_str': tweet_id,
+        'text': text,
+        'entities': {},
+        'mediaDetails': [],
+        'user': {'name': payload.get('author_name') or ''},
+    }
+
+
+def twitter_info(url, allow_video=True):
+    url = _expand_tco_url(url)
+    target = urlparse(safe_url(url))
+    host = (target.hostname or '').lower()
+    stripped = host.removeprefix('www.').removeprefix('mobile.').removeprefix('m.')
+    stripped_mirror = re.sub(r'^(?:www|m|mobile|d|g)\.', '', host)
+    if stripped not in ('x.com', 'twitter.com') and stripped_mirror not in TWITTER_MIRRORS:
         raise ParseError('unsupported')
-    match = re.fullmatch(r'/(?:[^/]+/status(?:es)?|i/web/status)/(\d{1,25})(?:/(?:photo|video)/(\d+))?/?', target.path)
+    match = re.fullmatch(r'/(?:([^/]+)/status(?:es)?|i(?:/web)?/status)/(\d{1,25})(?:/(?:photo|video)/(\d+))?(?:/(?:quotes|retweets|likes|analytics|replies|history))?/?', target.path)
     if not match:
         raise ParseError('unsupported')
-    tweet_id, selected = match.groups()
-    token = js_number_to_string((int(tweet_id) / 1e15) * math.pi, 36).translate(str.maketrans('', '', '0.'))
-    data, _, _ = read_public('https://cdn.syndication.twimg.com/tweet-result?' + urlencode({'id': tweet_id, 'token': token}),
-                             2 * 1024 * 1024, 'application/json', {'User-Agent': 'Googlebot'})
-    payload = json.loads(data)
+    screen_name, tweet_id, selected = match.groups()
+    payload, syndication_error = _twitter_syndication_payload(tweet_id)
+    if payload is None:
+        payload = _twitter_graphql_tweet(tweet_id) or _twitter_oembed_tweet(tweet_id, screen_name or '')
     if not isinstance(payload, dict) or payload.get('id_str') != tweet_id:
+        if syndication_error is not None:
+            code = error_code(syndication_error)
+            if code in ('network', 'timeout', 'login'):
+                raise ParseError(code)
         raise ParseError('unavailable')
     media = payload.get('mediaDetails') or [{'type': 'photo', 'media_url_https': item.get('url')} for item in payload.get('photos', []) if isinstance(item, dict)]
     media = [item for item in media if isinstance(item, dict)]
@@ -993,11 +1308,19 @@ def twitter_info(url, allow_video=True):
         if not formats:
             raise ParseError('format')
     user = payload.get('user') or {}
-    text = clean(payload.get('text') or payload.get('full_text'), 1000)
+    note_text = (((payload.get('note_tweet') or {}).get('note_tweet_results') or {}).get('result') or {}).get('text')
+    raw_text = str(note_text or payload.get('text') or payload.get('full_text') or '')
+    for item in ((payload.get('entities') or {}).get('media') or []):
+        short = item.get('url') if isinstance(item, dict) else ''
+        if isinstance(short, str) and short.startswith('https://t.co/'):
+            raw_text = raw_text.replace(short, '')
+    text = clean(raw_text, 1000)
+    avatar = cdn(user.get('profile_image_url_https') or user.get('profile_image_url'))
+    avatar_candidates = [re.sub(r'_normal(\.[a-z0-9]+)$', r'_400x400\1', avatar), avatar] if avatar else []
     return {'id': tweet_id, 'title': text[:200] or 'X / Twitter 推文', 'description': text,
             'uploader': clean(user.get('name') or user.get('screen_name'), 100),
-            'avatar': cdn(user.get('profile_image_url_https') or user.get('profile_image_url')),
-            'timestamp': unified_timestamp(payload.get('created_at')), 'formats': formats, 'duration': duration,
+            'avatar': avatar, 'avatar_candidates': list(dict.fromkeys(avatar_candidates)),
+            'timestamp': _twitter_timestamp(payload.get('created_at')), 'formats': formats, 'duration': duration,
             'image_groups': [[photo] for photo in photos[:MAX_LINK_IMAGES]], 'is_album': bool(photos) and not formats,
             'has_video': bool(video), 'thumbnail': cdn((video or {}).get('media_url_https')) or next(iter(photos), '')}
 
@@ -1010,8 +1333,51 @@ def estimated_size(fmt, duration):
     return positive(fmt.get('filesize')) or positive(fmt.get('filesize_approx')) or positive(fmt.get('tbr')) * duration * 1000 / 8
 
 
+def is_bilibili_pcdn_url(url):
+    """识别 B 站常见限速 PCDN / 第三方边缘节点或非标准端口地址。"""
+    if not isinstance(url, str) or not url:
+        return True
+    parsed = urlparse('https:' + url if url.startswith('//') else url)
+    host = (parsed.hostname or '').lower()
+    if not host or parsed.port not in (None, 80, 443):
+        return True
+    if any(token in host for token in ('mcdn.bilivideo', 'szbdyd.com', 'mountaintoys.cn', 'pcdn')):
+        return True
+    return False
+
+
+def rank_bilibili_cdn_urls(urls):
+    """按官方镜像优先、PCDN 兜底的顺序排列 B 站媒体地址，同时过滤非法协议/端口。"""
+    ranked = []
+    seen = set()
+    for raw in urls:
+        if not isinstance(raw, str) or not raw:
+            continue
+        url = 'https:' + raw if raw.startswith('//') else raw
+        if url in seen:
+            continue
+        try:
+            safe_url(url)
+        except ParseError:
+            continue
+        seen.add(url)
+        host = (urlparse(url).hostname or '').lower()
+        if is_bilibili_pcdn_url(url):
+            tier = 3
+        elif host.startswith(('upos-', 'cn-')) and host.endswith('.bilivideo.com'):
+            tier = 0
+        elif host.endswith(('.bilivideo.com', '.akamaized.net', '.hdslb.com')):
+            tier = 1
+        else:
+            tier = 2
+        ranked.append((tier, len(ranked), url))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in ranked]
+
+
 def select_video_format(info, max_bytes):
-    """Budget the video AND audio before yt-dlp invokes its merger."""
+    """Budget the video AND audio before yt-dlp invokes its merger.
+    优先选择可直接 -c copy 的 H.264 + AAC 组合，避免在低核数主机上触发 libx264 软转码。"""
     formats = info.get('formats') or []
     duration = positive(info.get('duration'))
     audio = [fmt for fmt in formats if fmt.get('vcodec') == 'none' and fmt.get('acodec') != 'none']
@@ -1029,14 +1395,21 @@ def select_video_format(info, max_bytes):
             sizes = [estimated_size(fmt, duration) for fmt in parts]
             if all(sizes) and sum(sizes) > max_bytes * 0.94:
                 continue
-            codec = str(video.get('vcodec') or '')
-            score = (positive(video.get('height')), codec.startswith(('avc', 'h264')), positive(video.get('tbr')), positive((sound or {}).get('abr')))
+            codec = str(video.get('vcodec') or '').lower()
+            acodec = str((sound or video).get('acodec') or '').lower()
+            height = positive(video.get('height'))
+            is_h264 = codec.startswith(('avc', 'h264'))
+            # 只要存在 >=480p（或未标高度）的 H.264，优先于 HEVC/AV1 以免触发 2 核软转码。
+            prefer_h264 = is_h264 and (height >= 480 or not height)
+            is_aac = (not sound and acodec in ('', 'none')) or acodec.startswith(('mp4a', 'aac'))
+            non_pcdn = not is_bilibili_pcdn_url(video.get('url')) if video.get('url') else True
+            score = (prefer_h264, is_aac, height, is_h264, non_pcdn, positive(video.get('tbr')), positive((sound or {}).get('abr')))
             candidates.append((score, '+'.join(ids)))
     if candidates:
         return max(candidates)[1]
     if formats and all(fmt.get('format_id') for fmt in formats):
         raise ParseError('size')
-    return 'bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/worst'
+    return 'bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/worst'
 
 
 platform_labels = {
@@ -1122,25 +1495,33 @@ def font_supports(font, text):
 
 
 @lru_cache(maxsize=8192)
-def font_for_char(char, font):
+def card_glyph(cluster, font):
     # Explicit emoji sequences must be shaped as a whole, even if the CJK font
     # has a text-presentation glyph for the first character (e.g. a heart).
-    emoji = any(ord(c) >= 0x1F000 for c in char) or '\ufe0f' in char or '\u20e3' in char
-    if not emoji and font_supports(font, char):
-        return font
+    emoji = any(ord(c) >= 0x1F000 for c in cluster) or '\ufe0f' in cluster or '\u20e3' in cluster
+    if not emoji and font_supports(font, cluster):
+        return cluster, font
     fallback = card_symbol_font(font.size)
-    return fallback if fallback and font_supports(fallback, char) else font
+    if fallback and font_supports(fallback, cluster):
+        return cluster, fallback
+    if not font_supports(font, cluster) and any(0x1D400 <= ord(c) <= 0x1D7FF for c in cluster):
+        # Social posts use mathematical letters and digits as decorative text.
+        # Use their readable equivalents only when neither font has the glyph.
+        readable = unicodedata.normalize('NFKC', cluster)
+        if font_supports(font, readable):
+            return readable, font
+    return cluster, font
 
 
 def text_runs(text, font):
     """Shape adjacent clusters in the same font together, preserving kerning."""
     runs = []
     for cluster in text_clusters(text):
-        current = font_for_char(cluster, font)
+        glyph, current = card_glyph(cluster, font)
         if runs and runs[-1][1] is current:
-            runs[-1] = (runs[-1][0] + cluster, current)
+            runs[-1] = (runs[-1][0] + glyph, current)
         else:
-            runs.append((cluster, current))
+            runs.append((glyph, current))
     return runs
 
 
@@ -1432,7 +1813,8 @@ def compose_card(directory, platform, kind, title, description, author, publishe
     else:
         draw.ellipse((pad, footer_top, pad + size, footer_top + size), fill='#EBF2F8')
         initial = text_clusters(display_author)[0]
-        box = draw.textbbox((0, 0), initial, font=font_for_char(initial, fonts['nick']))
+        initial_glyph, initial_font = card_glyph(initial, fonts['nick'])
+        box = draw.textbbox((0, 0), initial_glyph, font=initial_font)
         draw_text(draw, (pad + (size - box[2] + box[0]) / 2 - box[0], footer_top + (size - box[3] + box[1]) / 2 - box[1]),
                   initial, fonts['nick'], '#365B80', anchor='la')
     text_left = pad + size + 18
@@ -1600,6 +1982,12 @@ def published_text(value):
 def error_code(error):
     if isinstance(error, ParseError):
         return error.code
+    if isinstance(error, (TimeoutError, socket.timeout)) or isinstance(getattr(error, 'reason', None), (TimeoutError, socket.timeout)):
+        return 'timeout'
+    if isinstance(error, HTTPError):
+        if error.code in (401, 403, 429):
+            return 'login'
+        return 'network'
     text = str(error).lower()
     if 'blocked' in text:
         return 'blocked'
@@ -1609,7 +1997,7 @@ def error_code(error):
         return 'processing'
     if any(word in text for word in ('cookie', 'login', 'sign in', '403', '412', '429', 'captcha')):
         return 'login'
-    if any(word in text for word in ('timed out', 'connection', 'resolve', '404', 'ssl', 'urlopen', 'socks', 'proxy')):
+    if isinstance(error, (URLError, OSError, http.client.HTTPException)) or any(word in text for word in ('timed out', 'connection', 'resolve', '404', 'ssl', 'urlopen', 'socks', 'proxy')):
         return 'network'
     if 'requested format' in text or 'no video formats' in text:
         return 'format'
@@ -1645,25 +2033,193 @@ def analysis_download(url, target, max_bytes, referer='https://www.bilibili.com/
             raise ParseError('output')
 
 
+def bilibili_wbi_sign(params):
+    nav = bilibili_api('web-interface/nav', {}, allow_guest=True)
+    images = nav.get('wbi_img') or {}
+    key = ''.join(Path(urlparse(images.get(name, '')).path).stem for name in ('img_url', 'sub_url'))
+    order = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
+             33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40,
+             61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52]
+    if len(key) != 64:
+        raise ParseError('format')
+    mixin = ''.join(key[index] for index in order)[:32]
+    signed = dict(params)
+    signed['wts'] = round(time.time())
+    query = urlencode(sorted((name, re.sub(r"[!'()*]", '', str(value))) for name, value in signed.items()))
+    signed['w_rid'] = hashlib.md5((query + mixin).encode()).hexdigest()
+    return signed
+
+
 def bilibili_playinfo(bvid, cid):
     params = {'bvid': bvid, 'cid': cid, 'qn': 32, 'fnval': 16, 'fourk': 0}
     try:
         return bilibili_api('player/playurl', params)
     except Exception:
         # Some videos require the current WBI endpoint; sign exactly the requested video and part.
-        nav = bilibili_api('web-interface/nav', {}, allow_guest=True)
-        images = nav.get('wbi_img') or {}
-        key = ''.join(Path(urlparse(images.get(name, '')).path).stem for name in ('img_url', 'sub_url'))
-        order = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
-                 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40,
-                 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52]
-        if len(key) != 64:
-            raise ParseError('format')
-        mixin = ''.join(key[index] for index in order)[:32]
-        params['wts'] = round(time.time())
-        query = urlencode(sorted((name, re.sub(r"[!'()*]", '', str(value))) for name, value in params.items()))
-        params['w_rid'] = hashlib.md5((query + mixin).encode()).hexdigest()
-        return bilibili_api('player/wbi/playurl', params)
+        return bilibili_api('player/wbi/playurl', bilibili_wbi_sign(params))
+
+
+def extract_bilibili_uid(raw_query):
+    text = clean(raw_query, 300)
+    if not text:
+        return ''
+    match = re.fullmatch(r'(?:uid[:：\s]*)?([1-9]\d{0,19})', text, re.I)
+    if match:
+        return match.group(1)
+    match = re.search(r'(?:space\.bilibili\.com/|m\.bilibili\.com/space/)([1-9]\d{0,19})', text, re.I)
+    return match.group(1) if match else ''
+
+
+def clean_ip_label(value):
+    text = clean(value, 60)
+    if not text:
+        return ''
+    return re.sub(r'^IP属地[：:\s]*', '', text, flags=re.I).strip()
+
+
+def bilibili_user(input_data):
+    global opener
+    raw_query = clean(input_data.get('query'), 200)
+    if not raw_query:
+        raise ParseError('unsupported')
+    install_network_guard()
+    cookies = Path(input_data.get('cookieFile', ''))
+    cookie_used = False
+    if cookies.is_file() and not cookies.is_symlink():
+        opener = build_opener(ProxyHandler({}), SafeRedirect(), HTTPCookieProcessor(metadata_cookies(cookies)))
+        cookie_used = True
+
+    uid = extract_bilibili_uid(raw_query)
+    candidates = []
+    if not uid:
+        search_params = {'search_type': 'bili_user', 'keyword': raw_query, 'page': 1}
+        search_data = None
+        try:
+            search_data = bilibili_api('web-interface/wbi/search/type', bilibili_wbi_sign(search_params))
+        except Exception:
+            search_data = bilibili_api('web-interface/search/type', search_params)
+        rows = (search_data.get('result') if isinstance(search_data, dict) else None) or []
+        for row in rows[:5]:
+            if not isinstance(row, dict) or not row.get('mid'):
+                continue
+            uname = re.sub(r'<[^>]+>', '', str(row.get('uname') or '')).strip()
+            candidates.append({
+                'uid': str(row['mid']),
+                'name': clean(uname, 100),
+                'fans': int(row.get('fans') or 0),
+                'sign': clean(row.get('usign'), 200),
+                'verify': clean((row.get('official_verify') or {}).get('desc'), 120),
+            })
+        if not candidates:
+            return {'found': False, 'platform': 'bilibili', 'query': raw_query, 'cookieUsed': cookie_used,
+                    'message': f'未在 B 站找到与「{raw_query}」匹配的 UP 主'}
+        exact = next((item for item in candidates if item['name'].lower() == raw_query.lower()), None)
+        uid = (exact or candidates[0])['uid']
+
+    card_data = None
+    acc_data = None
+    dyn_data = None
+    warnings = []
+    try:
+        card_data = bilibili_api('web-interface/card', {'mid': uid, 'photo': 'false'})
+    except Exception as error:
+        warnings.append(f'card:{error_code(error)}')
+    try:
+        acc_data = bilibili_api('space/wbi/acc/info', bilibili_wbi_sign({'mid': uid}))
+    except Exception as error:
+        warnings.append(f'acc:{error_code(error)}')
+    try:
+        dyn_data = bilibili_api('polymer/web-dynamic/v1/feed/space', {
+            'host_mid': uid, 'timezone_offset': -480, 'features': 'itemOpusStyle'})
+    except Exception as error:
+        warnings.append(f'dynamic:{error_code(error)}')
+
+    card = (card_data.get('card') if isinstance(card_data, dict) else None) or {}
+    acc = acc_data if isinstance(acc_data, dict) else {}
+    if not card and not acc:
+        if any('login' in w for w in warnings):
+            raise ParseError('login')
+        return {'found': False, 'platform': 'bilibili', 'uid': uid, 'query': raw_query, 'cookieUsed': cookie_used,
+                'message': '未能读取该 B 站用户主页信息（可能账号不存在或触发平台风控）'}
+
+    ip_location = ''
+    for candidate_ip in (
+        acc.get('ip_location'),
+        (acc.get('live_room') or {}).get('ip_location') if isinstance(acc.get('live_room'), dict) else '',
+        card.get('ip_location'),
+    ):
+        cleaned_ip = clean_ip_label(candidate_ip)
+        if cleaned_ip:
+            ip_location = cleaned_ip
+            break
+
+    recent_dynamics = []
+    dyn_rows = (dyn_data.get('items') if isinstance(dyn_data, dict) else None) or []
+    for item in dyn_rows[:8]:
+        if not isinstance(item, dict):
+            continue
+        modules = item.get('modules') or {}
+        author = modules.get('module_author') or {}
+        if not ip_location:
+            for field in ('pub_location_text', 'ip_location', 'location'):
+                cleaned_ip = clean_ip_label(author.get(field))
+                if cleaned_ip:
+                    ip_location = cleaned_ip
+                    break
+        if len(recent_dynamics) < 3:
+            dyn = modules.get('module_dynamic') or {}
+            major = dyn.get('major') or {}
+            archive = major.get('archive') or {}
+            desc_text = clean((dyn.get('desc') or {}).get('text') or archive.get('title') or (major.get('opus') or {}).get('title'), 180)
+            if desc_text:
+                recent_dynamics.append({
+                    'time': clean(author.get('pub_time'), 40),
+                    'text': desc_text,
+                    'location': clean_ip_label(author.get('pub_location_text')),
+                })
+
+    official_verify = clean(
+        (acc.get('official') or {}).get('title') or (card.get('Official') or {}).get('title') or (card.get('official_verify') or {}).get('desc'),
+        160
+    )
+    return {
+        'found': True,
+        'platform': 'bilibili',
+        'uid': uid,
+        'name': clean(acc.get('name') or card.get('name'), 100),
+        'sign': clean(acc.get('sign') or card.get('sign'), 300),
+        'level': acc.get('level') or (card.get('level_info') or {}).get('current_level'),
+        'fans': card_data.get('follower') if isinstance(card_data, dict) and card_data.get('follower') is not None else card.get('fans'),
+        'following': card.get('attention'),
+        'archiveCount': card_data.get('archive_count') if isinstance(card_data, dict) else None,
+        'likeNum': card_data.get('like_num') if isinstance(card_data, dict) else None,
+        'officialVerify': official_verify,
+        'ipLocation': ip_location,
+        'ipLocationNote': '' if ip_location else 'B 站网页端公开接口未返回该账号的 IP 属地（部分账号仅在手机客户端或近期带属地动态/评论中展示）',
+        'profileUrl': f'https://space.bilibili.com/{uid}',
+        'recentDynamics': recent_dynamics,
+        'candidates': candidates[:5] if len(candidates) > 1 else [],
+        'cookieUsed': cookie_used,
+    }
+
+
+def download_from_candidates(urls, target, max_bytes, referer='https://www.bilibili.com/'):
+    """按候选顺序下载媒体，单节点超时或失败时自动切换下一镜像，仅大小超限或 SSRF 拦截立即终止。"""
+    failure = 'format'
+    for url in dict.fromkeys(value for value in urls if isinstance(value, str) and value):
+        resolved = 'https:' + url if url.startswith('//') else url
+        try:
+            if referer == 'https://www.bilibili.com/':
+                analysis_download(resolved, target, max_bytes)
+            else:
+                analysis_download(resolved, target, max_bytes, referer=referer)
+            return
+        except Exception as error:
+            target.unlink(missing_ok=True)
+            failure = error_code(error)
+            if failure in ('size', 'blocked'):
+                break
+    raise ParseError(failure)
 
 
 def bilibili_download(play, source, max_bytes, audio_only=False):
@@ -1676,20 +2232,134 @@ def bilibili_download(play, source, max_bytes, audio_only=False):
         track = select(tracks, key=lambda item: positive(item.get('bandwidth')) or (0 if audio_only else float('inf')))
     else:
         raise ParseError('format')
-    # Bilibili's primary PCDN URL can use a nonstandard port; prefer an allowed backup CDN.
-    urls = [track.get('baseUrl') or track.get('base_url') or track.get('url')]
-    urls += list(track.get('backupUrl') or track.get('backup_url') or [])[:3]
-    failure = 'format'
-    for url in dict.fromkeys(value for value in urls if isinstance(value, str) and value):
-        try:
-            analysis_download('https:' + url if url.startswith('//') else url, source, max_bytes)
-            return
-        except Exception as error:
-            source.unlink(missing_ok=True)
-            failure = error_code(error)
-            if failure == 'size':
-                break
-    raise ParseError(failure)
+    # 优先使用官方 upos 镜像，将限速 PCDN 与非标准端口节点降级或过滤。
+    raw_urls = [track.get('baseUrl') or track.get('base_url') or track.get('url')]
+    raw_urls += list(track.get('backupUrl') or track.get('backup_url') or [])[:4]
+    urls = rank_bilibili_cdn_urls(raw_urls) or raw_urls
+    download_from_candidates(urls, source, max_bytes, referer='https://www.bilibili.com/')
+
+
+def bilibili_video_info(url, max_duration):
+    """直连 B 站官方 view + playurl 接口获取元数据与官方 CDN 优选播放流，跳过 yt-dlp 冷启动与慢速 PCDN。"""
+    parsed = urlparse(safe_url(url))
+    if (parsed.hostname or '').lower() != 'www.bilibili.com':
+        return None
+    match = re.fullmatch(r'/video/(BV[\da-zA-Z]{10}|av\d+)/?', parsed.path)
+    if not match:
+        return None
+    video_id = match.group(1)
+    page_str = parse_qs(parsed.query).get('p', ['1'])[0]
+    page_num = int(page_str) if re.fullmatch(r'[1-9]\d{0,3}', page_str) else 1
+    identity = {'bvid': video_id} if video_id.startswith('BV') else {'aid': video_id[2:]}
+    view = bilibili_api('web-interface/view', identity)
+    if not isinstance(view, dict) or not re.fullmatch(r'BV[\da-zA-Z]{10}', str(view.get('bvid', ''))):
+        return None
+    pages = view.get('pages') if isinstance(view.get('pages'), list) else []
+    page_info = next((item for item in pages if isinstance(item, dict) and item.get('page') == page_num), pages[0] if pages else {})
+    cid = page_info.get('cid') or view.get('cid')
+    if not cid:
+        return None
+    duration = positive(page_info.get('duration')) or positive(view.get('duration'))
+    if duration > max_duration:
+        raise ParseError('duration')
+    bvid = view['bvid']
+    params = {'bvid': bvid, 'cid': cid, 'qn': 64, 'fnval': 16, 'fourk': 0}
+    try:
+        play = bilibili_api('player/wbi/playurl', bilibili_wbi_sign(params))
+    except Exception:
+        play = bilibili_api('player/playurl', params)
+    if not isinstance(play, dict):
+        return None
+    dash = play.get('dash') or {}
+    dash_duration = positive(dash.get('duration')) or duration
+    formats = []
+    for index, stream in enumerate(dash.get('video') or []):
+        if not isinstance(stream, dict):
+            continue
+        raw_urls = [stream.get('baseUrl') or stream.get('base_url')] + list(stream.get('backupUrl') or stream.get('backup_url') or [])
+        ranked = rank_bilibili_cdn_urls(raw_urls)
+        if not ranked:
+            continue
+        bandwidth = positive(stream.get('bandwidth'))
+        formats.append({
+            'format_id': f'bili-v-{stream.get("id", index)}-{index}',
+            'url': ranked[0], 'backup_urls': ranked[1:4], 'ext': 'mp4',
+            'width': positive(stream.get('width')) or None, 'height': positive(stream.get('height')) or None,
+            'vcodec': str(stream.get('codecs') or 'avc1'), 'acodec': 'none',
+            'tbr': bandwidth / 1000 if bandwidth else None,
+        })
+    for index, stream in enumerate(dash.get('audio') or []):
+        if not isinstance(stream, dict):
+            continue
+        raw_urls = [stream.get('baseUrl') or stream.get('base_url')] + list(stream.get('backupUrl') or stream.get('backup_url') or [])
+        ranked = rank_bilibili_cdn_urls(raw_urls)
+        if not ranked:
+            continue
+        bandwidth = positive(stream.get('bandwidth'))
+        formats.append({
+            'format_id': f'bili-a-{stream.get("id", index)}-{index}',
+            'url': ranked[0], 'backup_urls': ranked[1:4], 'ext': 'm4a',
+            'vcodec': 'none', 'acodec': str(stream.get('codecs') or 'mp4a'),
+            'abr': bandwidth / 1000 if bandwidth else None,
+            'tbr': bandwidth / 1000 if bandwidth else None,
+        })
+    if not formats:
+        durl = play.get('durl') or []
+        if len(durl) == 1 and isinstance(durl[0], dict):
+            raw_urls = [durl[0].get('url')] + list(durl[0].get('backup_url') or [])
+            ranked = rank_bilibili_cdn_urls(raw_urls)
+            if ranked:
+                formats.append({
+                    'format_id': 'bili-durl-0', 'url': ranked[0], 'backup_urls': ranked[1:4], 'ext': 'mp4',
+                    'filesize': positive(durl[0].get('size')) or None,
+                    'vcodec': 'avc1', 'acodec': 'mp4a',
+                })
+    if not formats:
+        return None
+    owner = view.get('owner') or {}
+    title = view.get('title') or ''
+    if page_num > 1 and page_info.get('part') and page_info.get('part') not in title:
+        title = f'{title} - P{page_num} {page_info["part"]}'
+    pic = view.get('pic') or ''
+    if isinstance(pic, str) and pic.startswith('//'):
+        pic = 'https:' + pic
+    face = owner.get('face') or ''
+    if isinstance(face, str) and face.startswith('//'):
+        face = 'https:' + face
+    return {
+        'id': bvid, 'title': title, 'description': view.get('desc') or '',
+        'uploader': owner.get('name') or '', 'uploader_id': str(owner.get('mid') or ''),
+        'avatar': face or None, 'thumbnail': pic or None,
+        'timestamp': positive(view.get('pubdate')) or None,
+        'duration': dash_duration, 'formats': formats,
+        'webpage_url': url, 'direct_bilibili': True,
+    }
+
+
+def bilibili_direct_download(info, format_spec, directory, max_bytes):
+    """按选定轨道并发下载 B 站 DASH 音视频流（或单文件 durl），返回 (mode, [paths])。"""
+    fmt_map = {item.get('format_id'): item for item in (info.get('formats') or []) if item.get('format_id')}
+    ids = format_spec.split('+')
+    selected = [fmt_map.get(fid) for fid in ids]
+    if not selected or any(item is None for item in selected):
+        raise ParseError('format')
+    if len(selected) == 1:
+        target = directory / 'source.mp4'
+        urls = [selected[0]['url'], *(selected[0].get('backup_urls') or [])]
+        download_from_candidates(urls, target, max_bytes, referer='https://www.bilibili.com/')
+        return 'single', [target]
+    v_fmt, a_fmt = selected[0], selected[1]
+    v_path, a_path = directory / 'direct-video.m4s', directory / 'direct-audio.m4s'
+    v_urls = [v_fmt['url'], *(v_fmt.get('backup_urls') or [])]
+    a_urls = [a_fmt['url'], *(a_fmt.get('backup_urls') or [])]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fv = pool.submit(download_from_candidates, v_urls, v_path, max_bytes, 'https://www.bilibili.com/')
+        fa = pool.submit(download_from_candidates, a_urls, a_path, max_bytes, 'https://www.bilibili.com/')
+        fv.result()
+        fa.result()
+    if v_path.stat().st_size + a_path.stat().st_size > max_bytes * 1.05:
+        raise ParseError('size')
+    return 'dash', [v_path, a_path]
 
 
 def bilibili_audio(input_data):
@@ -1888,12 +2558,50 @@ def analyze_bilibili(input_data):
     return result
 
 
-def parse(input_data):
-    global opener
+def _load_ytdlp():
     try:
         from yt_dlp import YoutubeDL
+        return YoutubeDL
     except ImportError:
         raise ParseError('dependencies')
+
+
+def _probe_media(path):
+    probe = subprocess.run(['ffprobe', '-v', 'error', '-show_format', '-show_streams', '-of', 'json', str(path)],
+                           capture_output=True, timeout=20, check=True)
+    return json.loads(probe.stdout)
+
+
+def _codec_args(streams):
+    """按音视频轨分别决定 copy 或转码，避免非 AAC 音频连累 H.264 视频轨被迫软重编码。"""
+    video_copy = all(stream.get('codec_name') == 'h264' for stream in streams if stream.get('codec_type') == 'video')
+    audio_copy = all(stream.get('codec_name') == 'aac' for stream in streams if stream.get('codec_type') == 'audio')
+    if video_copy and audio_copy:
+        return ['-c', 'copy']
+    v_args = ['-c:v', 'copy'] if video_copy else ['-c:v', 'libx264', '-threads', '2', '-preset', 'superfast', '-crf', '28', '-vf', "scale='min(1280,iw)':-2"]
+    a_args = ['-c:a', 'copy'] if audio_copy else ['-c:a', 'aac', '-b:a', '96k']
+    return v_args + a_args
+
+
+@contextlib.contextmanager
+def video_slot(directory, enabled):
+    """Only lock once metadata proves this is video. The OS releases the lock on worker exit."""
+    if not enabled or os.name != 'posix':
+        yield
+        return
+    import fcntl
+    # Jobs have private output directories under the same media root.
+    fd = os.open(directory.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def parse(input_data):
+    global opener
+    t_start = time.monotonic()
     if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
         raise ParseError('dependencies')
     safe_url(input_data['url'])
@@ -1917,9 +2625,10 @@ def parse(input_data):
     if cookies.is_file() and not cookies.is_symlink():
         options['cookiefile'] = str(cookies)
     url = bilibili_url(input_data['url']) if input_data['platform'] == 'bilibili' else xiaohongshu_url(input_data['url']) if input_data['platform'] == 'xiaohongshu' else input_data['url']
-    info, extraction_error, direct_douyin, douyin_direct_info = None, None, False, False
+    info, extraction_error, direct_douyin, douyin_direct_info, bilibili_direct_info = None, None, False, False, False
     # The group may disable video parsing: then never download a video, only read page metadata.
     wants_video = bool(input_data.get('video')) and input_data.get('allowVideo', True)
+    timings = {'mode': 'meta'}
     with contextlib.redirect_stdout(sys.stderr):
         if input_data['platform'] == 'twitter':
             info = twitter_info(url, allow_video=wants_video)
@@ -1931,16 +2640,33 @@ def parse(input_data):
             try:
                 info = douyin_info(input_data['url'])
                 douyin_direct_info = True
+                timings['mode'] = 'douyin_direct'
             except Exception as error:
                 extraction_error = error_code(error)
                 if extraction_error == 'blocked':
                     raise ParseError('blocked')
+        if wants_video and input_data['platform'] == 'bilibili' and (not dynamic or dynamic.get('video_url')):
+            bili_target = dynamic['video_url'] if dynamic else url
+            try:
+                bili_info = bilibili_video_info(bili_target, max_duration)
+                if bili_info:
+                    info = bili_info
+                    bilibili_direct_info = True
+                    timings['mode'] = 'bilibili_direct'
+            except ParseError as error:
+                if error.code in ('blocked', 'duration', 'size'):
+                    raise
+                extraction_error = error.code
+            except Exception as error:
+                extraction_error = error_code(error)
         if wants_video and input_data['platform'] != 'twitter' and (not dynamic or dynamic.get('video_url')) \
-                and (not direct_douyin or info is None):
+                and not douyin_direct_info and not bilibili_direct_info:
+            YoutubeDL = _load_ytdlp()
             try:
                 with YoutubeDL(options) as ydl:
                     info = ydl.extract_info(dynamic['video_url'] if dynamic else url, download=False)
                 extraction_error = None
+                timings['mode'] = 'ytdlp'
             except Exception as error:
                 extraction_error = error_code(error)
                 if extraction_error == 'blocked':
@@ -1950,6 +2676,8 @@ def parse(input_data):
             info = {**extracted, **dynamic}
             if extracted.get('thumbnail'):
                 info['thumbnail'] = extracted['thumbnail']
+            if extracted.get('direct_bilibili'):
+                info['direct_bilibili'] = True
         weibo = None
         if input_data['platform'] == 'weibo':
             # 微博图文帖没有视频格式，yt-dlp 会当作不支持；改用访客接口取文案与全部原图。
@@ -1984,22 +2712,37 @@ def parse(input_data):
             info = next((entry for entry in entries if isinstance(entry, dict)), None)
             if not info:
                 raise ParseError('unsupported')
+        timings['metaMs'] = round((time.monotonic() - t_start) * 1000)
         result = {'title': clean(info.get('title'), 200), 'description': clean(info.get('description'), 1000),
                   'author': clean(info.get('uploader') or info.get('channel') or info.get('uploader_id'), 100), 'images': []}
         published = (weibo or {}).get('published') or published_text(info.get('timestamp'))
         # 卡片用的作者头像：优先平台返回的字段，其次按平台单独取。
         avatar_urls = list(dict.fromkeys(value for value in [
-            *((weibo or {}).get('avatar_candidates') or []), (weibo or {}).get('avatar'), info.get('avatar')
+            *((weibo or {}).get('avatar_candidates') or []), *(info.get('avatar_candidates') or []), (weibo or {}).get('avatar'), info.get('avatar')
         ] if isinstance(value, str) and value))
-        if not avatar_urls and input_data['platform'] == 'bilibili':
-            avatar_url = bilibili_avatar(info.get('uploader_id') or info.get('channel_id'))
-            if avatar_url:
-                avatar_urls.append(avatar_url)
-        avatar_file = next((name for name in (download_asset(url, directory, 'avatar.jpg') for url in avatar_urls) if name), None)
         formats = info.get('formats') or ([] if not info.get('url') else [info])
-        if formats:
+
+        def resolve_avatar():
+            urls_to_try = list(avatar_urls)
+            if not urls_to_try and input_data['platform'] == 'bilibili':
+                avatar_url = bilibili_avatar(info.get('uploader_id') or info.get('channel_id'))
+                if avatar_url:
+                    urls_to_try.append(avatar_url)
+            return next((name for name in (download_asset(u, directory, 'avatar.jpg') for u in urls_to_try) if name), None)
+
+        if formats and wants_video:
             if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming') or (info.get('duration') or 0) > max_duration:
                 raise ParseError('duration')
+
+            def build_video_card():
+                tc0 = time.monotonic()
+                avatar_file = resolve_avatar()
+                thumb = info.get('thumbnail') or next((item.get('url') for item in (info.get('thumbnails') or [])
+                                                       if isinstance(item, dict) and item.get('url')), '')
+                cover = download_asset(thumb, directory, 'cover.jpg') if thumb else None
+                card = compose_card(directory, input_data['platform'], 'video', result['title'],
+                                    result['description'] or result['title'], result['author'], published, [cover], avatar_file) if cover else None
+                return card, round((time.monotonic() - tc0) * 1000)
 
             def progress(_):
                 size = sum(file.stat().st_size for file in directory.iterdir() if file.is_file())
@@ -2012,8 +2755,9 @@ def parse(input_data):
                 if (value.get('filesize') or 0) > max_bytes:
                     return 'size'
 
+            selected_format = select_video_format(info, max_bytes)
             options.update({'skip_download': False, 'ignore_no_formats_error': False,
-                            'format': select_video_format(info, max_bytes),
+                            'format': selected_format,
                             'outtmpl': str(directory / 'source.%(ext)s'), 'merge_output_format': 'mp4',
                             'max_filesize': max_bytes, 'match_filter': filter_video, 'progress_hooks': [progress],
                             'hls_prefer_native': True, 'concurrent_fragment_downloads': 1, 'overwrites': True})
@@ -2021,48 +2765,79 @@ def parse(input_data):
             if info.get('formats'):
                 for key in ('requested_formats', 'requested_downloads', 'url', 'format', 'format_id', 'ext', 'protocol', 'filepath', '_filename'):
                     info.pop(key, None)
-            try:
-                if input_data['platform'] == 'twitter' or (input_data['platform'] == 'douyin' and douyin_direct_info):
-                    selected = next((item for item in formats if item.get('format_id') == options['format']), None)
-                    if not selected:
-                        raise ParseError('format')
-                    referer = 'https://x.com/' if input_data['platform'] == 'twitter' else 'https://www.douyin.com/'
-                    analysis_download(selected['url'], directory / 'source.mp4', max_bytes, referer=referer)
+
+            # 视频下载与头像/封面/卡片渲染并行执行，消除串行等待。
+            wait_started = time.monotonic()
+            with video_slot(directory, input_data.get('serializeVideo')), ThreadPoolExecutor(max_workers=1) as card_pool:
+                timings['videoWaitMs'] = round((time.monotonic() - wait_started) * 1000)
+                card_future = card_pool.submit(build_video_card)
+                t_dl = time.monotonic()
+                direct_dash_paths = None
+                try:
+                    if bilibili_direct_info:
+                        direct_mode, paths = bilibili_direct_download(info, selected_format, directory, max_bytes)
+                        if direct_mode == 'dash':
+                            direct_dash_paths = paths
+                    elif input_data['platform'] == 'twitter' or (input_data['platform'] == 'douyin' and douyin_direct_info):
+                        selected = next((item for item in formats if item.get('format_id') == selected_format), None)
+                        if not selected:
+                            raise ParseError('format')
+                        referer = 'https://x.com/' if input_data['platform'] == 'twitter' else 'https://www.douyin.com/'
+                        urls = [selected['url'], *(selected.get('backup_urls') or [])]
+                        download_from_candidates(urls, directory / 'source.mp4', max_bytes, referer=referer)
+                    else:
+                        YoutubeDL = _load_ytdlp()
+                        with YoutubeDL(options) as ydl:
+                            ydl.process_ie_result(info, download=True)
+                except Exception as error:
+                    if any(file.is_file() and file.stat().st_size >= max_bytes for file in directory.iterdir()):
+                        raise ParseError('size') from None
+                    raise ParseError(error_code(error)) from None
+                timings['downloadMs'] = round((time.monotonic() - t_dl) * 1000)
+
+                t_mux = time.monotonic()
+                if direct_dash_paths:
+                    v_path, a_path = direct_dash_paths
+                    v_details = _probe_media(v_path)
+                    a_details = _probe_media(a_path)
+                    duration = float(v_details.get('format', {}).get('duration') or a_details.get('format', {}).get('duration') or info.get('duration') or 0)
+                    if duration <= 0 or duration > max_duration:
+                        raise ParseError('duration')
+                    streams = (v_details.get('streams') or []) + (a_details.get('streams') or [])
+                    if not any(stream.get('codec_type') == 'video' for stream in streams):
+                        raise ParseError('output')
+                    codecs = _codec_args(streams)
+                    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-protocol_whitelist', 'file,pipe',
+                                    '-i', str(v_path), '-i', str(a_path), '-map', '0:v:0', '-map', '1:a:0?', *codecs,
+                                    '-movflags', '+faststart', str(directory / 'video.mp4')], capture_output=True, timeout=120, check=True)
+                    v_path.unlink(missing_ok=True)
+                    a_path.unlink(missing_ok=True)
+                    output_video = directory / 'video.mp4'
+                    if not output_video.is_file() or output_video.stat().st_size > max_bytes:
+                        raise ParseError('size' if output_video.is_file() else 'output')
                 else:
-                    with YoutubeDL(options) as ydl:
-                        ydl.process_ie_result(info, download=True)
-            except Exception as error:
-                if any(file.is_file() and file.stat().st_size >= max_bytes for file in directory.iterdir()):
-                    raise ParseError('size') from None
-                raise ParseError(error_code(error)) from None
-            source = next((file for file in directory.glob('source.*') if file.suffix in ('.mp4', '.mkv', '.webm', '.flv', '.mov')), None)
-            if not source or source.stat().st_size > max_bytes:
-                raise ParseError('size' if source else 'output')
-            probe = subprocess.run(['ffprobe', '-v', 'error', '-show_format', '-show_streams', '-of', 'json', str(source)],
-                                   capture_output=True, timeout=20, check=True)
-            details = json.loads(probe.stdout)
-            duration = float(details.get('format', {}).get('duration') or 0)
-            if duration <= 0 or duration > max_duration:
-                raise ParseError('duration')
-            streams = details.get('streams') or []
-            videos = [stream for stream in streams if stream.get('codec_type') == 'video']
-            if not videos:
-                raise ParseError('output')
-            copy = all(stream.get('codec_name') in ('h264', 'aac') for stream in streams if stream.get('codec_type') in ('video', 'audio'))
-            codecs = ['-c', 'copy'] if copy else ['-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast', '-crf', '28', '-vf', "scale='min(1280,iw)':-2", '-c:a', 'aac', '-b:a', '96k']
-            subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-protocol_whitelist', 'file,pipe', '-i', str(source), '-map', '0:v:0', '-map', '0:a:0?', *codecs,
-                            '-movflags', '+faststart', str(directory / 'video.mp4')], capture_output=True, timeout=120, check=True)
-            result['video'] = 'video.mp4'
-            result['duration'] = duration
-            # 视频卡片只需要一张封面，不额外保存整组图片。
-            thumb = info.get('thumbnail') or next((item.get('url') for item in (info.get('thumbnails') or [])
-                                                   if isinstance(item, dict) and item.get('url')), '')
-            cover = download_asset(thumb, directory, 'cover.jpg') if thumb else None
-            if cover:
-                card = compose_card(directory, input_data['platform'], 'video', result['title'],
-                                    result['description'] or result['title'], result['author'], published, [cover], avatar_file)
+                    source = next((file for file in directory.glob('source.*') if file.suffix in ('.mp4', '.mkv', '.webm', '.flv', '.mov')), None)
+                    if not source or source.stat().st_size > max_bytes:
+                        raise ParseError('size' if source else 'output')
+                    details = _probe_media(source)
+                    duration = float(details.get('format', {}).get('duration') or 0)
+                    if duration <= 0 or duration > max_duration:
+                        raise ParseError('duration')
+                    streams = details.get('streams') or []
+                    videos = [stream for stream in streams if stream.get('codec_type') == 'video']
+                    if not videos:
+                        raise ParseError('output')
+                    codecs = _codec_args(streams)
+                    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-protocol_whitelist', 'file,pipe', '-i', str(source), '-map', '0:v:0', '-map', '0:a:0?', *codecs,
+                                    '-movflags', '+faststart', str(directory / 'video.mp4')], capture_output=True, timeout=120, check=True)
+                timings['muxMs'] = round((time.monotonic() - t_mux) * 1000)
+                result['video'] = 'video.mp4'
+                result['duration'] = duration
+                card, card_ms = card_future.result()
+                timings['cardMs'] = card_ms
                 if card:
                     result['card'] = card
+            result['timings'] = timings
         else:
             # A known video page must never be reported as a successful text-only parse.
             paths = [urlparse(value).path for value in (url, info.get('webpage_url') or url)]
@@ -2072,7 +2847,10 @@ def parse(input_data):
                 raise ParseError(extraction_error or 'format')
             # With video parsing disabled the group only gets the title and description.
             if not known_video:
+                images_started = time.monotonic()
+                avatar_file = resolve_avatar()
                 result['images'] = download_images(info, directory, max_bytes, input_data['platform'])
+                timings['downloadMs'] = round((time.monotonic() - images_started) * 1000)
                 # 记录实际拿到的像素尺寸，便于判断画质瓶颈在来源、CDN 还是 QQ 转码。
                 sizes = []
                 for name in result['images']:
@@ -2082,10 +2860,13 @@ def parse(input_data):
                     result['imageSizes'] = sizes
                 if result['images']:
                     # 4/6/9 张用宫格，其他数量仅用首张做封面；聊天记录仍包含全部已取原图。
+                    card_started = time.monotonic()
                     card = compose_card(directory, input_data['platform'], 'photo', result['title'],
                                         result['description'] or result['title'], result['author'], published, result['images'], avatar_file)
+                    timings['cardMs'] = round((time.monotonic() - card_started) * 1000)
                     if card:
                         result['card'] = card
+            result['timings'] = timings
     return result
 
 
@@ -2126,6 +2907,8 @@ def main():
         return bilibili_audio(input_data)
     if input_data.get('action') == 'bilibili_feed':
         return bilibili_feed(input_data)
+    if input_data.get('action') == 'bilibili_user':
+        return bilibili_user(input_data)
     return parse(input_data)
 
 

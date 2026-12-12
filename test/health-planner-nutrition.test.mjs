@@ -5,7 +5,10 @@ import {
   calcBmr,
   computeDailyTargets,
   fallbackEstimateMealText,
+  formatMealTypeLabel,
   formatPlanText,
+  inferCurrentMealSlot,
+  normalizeMealTag,
   parseProfileArgs
 } from '../src/health-planner/nutrition.mjs';
 
@@ -96,4 +99,43 @@ test('fallbackEstimateMealText 支持直接热量与中文菜名估算', () => {
   const fuzzy = fallbackEstimateMealText('一碗牛肉面加一个鸡蛋', 'lunch');
   assert.ok(fuzzy.calories >= 450);
   assert.ok(fuzzy.proteinG >= 20);
+
+  const customFallback = fallbackEstimateMealText('烤茄子', '练后餐');
+  assert.equal(customFallback.mealType, '练后餐');
+  assert.equal(customFallback.calories, 350);
+});
+
+test('normalizeMealTag、inferCurrentMealSlot 与自定义标签在食谱重算中正常参与扣减', () => {
+  assert.equal(normalizeMealTag('(a)'), 'a');
+  assert.equal(normalizeMealTag('（夜宵）'), '夜宵');
+  assert.equal(normalizeMealTag('[早]'), 'breakfast');
+  assert.equal(normalizeMealTag('afternoon_tea'), '下午茶');
+  assert.equal(normalizeMealTag('auto'), '');
+
+  assert.equal(inferCurrentMealSlot(5, 0), 'breakfast');
+  assert.equal(inferCurrentMealSlot(9, 59), 'breakfast');
+  assert.equal(inferCurrentMealSlot(10, 0), 'lunch');
+  assert.equal(inferCurrentMealSlot(13, 59), 'lunch');
+  assert.equal(inferCurrentMealSlot(14, 0), '下午茶');
+  assert.equal(inferCurrentMealSlot(16, 59), '下午茶');
+  assert.equal(inferCurrentMealSlot(17, 0), 'dinner');
+  assert.equal(inferCurrentMealSlot(21, 29), 'dinner');
+  assert.equal(inferCurrentMealSlot(21, 30), '夜宵');
+  assert.equal(inferCurrentMealSlot(1, 30), '夜宵');
+  assert.equal(inferCurrentMealSlot(4, 59), '夜宵');
+
+  assert.equal(formatMealTypeLabel('breakfast'), '早餐');
+  assert.equal(formatMealTypeLabel('练后餐'), '练后餐');
+
+  const profile = parseProfileArgs('男 26岁 175cm 72kg 减脂 中度');
+  const targets = computeDailyTargets(profile);
+  const plan = buildMealPlan(profile, targets, {
+    day: '2026-11-15',
+    logsToday: [{ mealType: '练后餐', summary: '乳清蛋白粉+香蕉', calories: 280, proteinG: 26, carbsG: 35, fatG: 3 }]
+  });
+  assert.equal(plan.extraLogs.length, 1);
+  assert.equal(plan.eatenTotals.calories, 280);
+  const text = formatPlanText('测试', plan);
+  assert.match(text, /\[练后餐\] 乳清蛋白粉\+香蕉/);
+  assert.equal(text.includes('undefined'), false);
 });

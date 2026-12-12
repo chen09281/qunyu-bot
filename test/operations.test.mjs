@@ -16,10 +16,16 @@ test('每周邮件北京时间窗口、账单内容及发送去重，不调用 Q
  const dir=folder(t),m=new TokenUsageService(dir);m.record({model:'deepseek-flash',timestamp:'2026-11-08T10:00:00+08:00',totalTokens:100});assert.equal(billSummary(m,reportWindow(now,c)).tokens,100);
  let sent=0;const bot={log(){},onebot:async()=>{assert.fail('不能再发送 QQ 私聊');}};const opts={now:()=>now,sendMail:async(config,subject,text,html)=>{assert.equal(config.emailAlertRecipient,'admin@example.com');assert.ok(subject.includes('账单'));assert.ok(text.includes('100'));assert.ok(html.includes('上')||html.includes('Tokens'));sent++;}};const ops=new Operations(dir,{config:c},bot,{},m,opts);await ops.tick();await ops.tick();assert.equal(sent,1);await new Operations(dir,{config:c},bot,{},m,opts).tick();assert.equal(sent,1);ops.close();
 });
-test('QQ 离线连续三次才通知、去重、恢复后可再次告警；失败延迟重试',async t=>{
- let now=Date.parse('2026-11-04T10:00:00+08:00'),online=false,sent=0,fail=false;
- const c={...defaultConfig(),emailAlertsEnabled:true,consolePublicUrl:'https://bot.example'};const dir=folder(t);const ops=new Operations(dir,{config:c},{log(){}},{status:async()=>({qq:{state:online?'online':'offline'}})},new TokenUsageService(dir),{now:()=>now,sendMail:async(config,subject,text)=>{assert.ok(text.includes('https://bot.example/#connection'));if(fail)throw Error('TEST');sent++;}});
- await ops.tick();await ops.tick();assert.equal(sent,0);await ops.tick();await ops.tick();assert.equal(sent,1);online=true;await ops.tick();now+=360000;online=false;fail=true;await ops.tick();await ops.tick();await ops.tick();assert.equal(sent,1);fail=false;await ops.tick();assert.equal(sent,1);now+=360000;await ops.tick();assert.equal(sent,2);ops.close();
+ test('QQ 离线连续三次才通知、去重、恢复后可再次告警；失败延迟重试',async t=>{
+  let now=Date.parse('2026-11-04T10:00:00+08:00'),online=false,sessionExpired=false,sessionReason='auth',stalled=false,sent=0,lastText='',recovered=0,fail=false;
+  const c={...defaultConfig(),emailAlertsEnabled:true,consolePublicUrl:'https://bot.example'};const dir=folder(t);
+  const ops=new Operations(dir,{config:c},{log(){}},{status:async()=>({qq:{state:online?'online':stalled?'initializing':'offline',confirmedOffline:!online&&!stalled,...(stalled?{stalled:true,label:'登录服务未就绪（已超时）'}:{}),...(!online&&sessionExpired?{sessionExpired:true,sessionReason,label:sessionReason==='network'?'QQ 网络连接异常':'QQ 登录凭据已失效'}:{})},onebot:{reachable:online,online},account:{fromOnebot:online,userId:online?'123456789':''}})},new TokenUsageService(dir),{now:()=>now,onOnline:()=>{recovered++;},sendMail:async(config,subject,text)=>{assert.ok(text.includes('https://bot.example/#connection'));if(fail)throw Error('TEST');lastText=text;sent++;}});
+  const confirmRecovery=async()=>{online=true;await ops.tick();await ops.notifySessionVerified({kind:'send_success',at:now,accountId:'123456789'});};
+  await ops.tick();await ops.tick();assert.equal(sent,0);await ops.tick();await ops.tick();assert.equal(sent,1);await confirmRecovery();assert.equal(recovered,1);
+  assert.equal(new Operations(dir,{config:c},{log(){}},{},new TokenUsageService(dir),{now:()=>now}).status().recovery.restoredAt,now);
+  now+=360000;online=false;sessionExpired=true;fail=true;await ops.tick();await ops.tick();await ops.tick();assert.equal(sent,1);fail=false;await ops.tick();assert.equal(sent,1);now+=360000;await ops.tick();assert.equal(sent,2);assert.match(lastText,/w21/);assert.match(lastText,/退出 QQ 登录/);
+  await confirmRecovery();now+=360000;online=false;sessionReason='network';await ops.tick();await ops.tick();await ops.tick();assert.equal(sent,3);assert.match(lastText,/1006514/);
+  await confirmRecovery();now+=360000;online=false;sessionExpired=false;stalled=true;await ops.tick();await ops.tick();await ops.tick();assert.equal(sent,4);assert.match(lastText,/登录核心长时间未就绪/);assert.match(lastText,/重启 NapCat 服务/);ops.close();
 });
 test('故障只切换一次，权限错误及取消不切换，能力不匹配不选用',async t=>{
  const config={...defaultConfig(),deepseekKey:'TEST',webSearchEnabled:false,modelProfiles:[profile('backup','kimi')],modelFallbackProfileId:'backup'};const bot=new Bot({config});t.after(()=>bot.close());let n=0;
@@ -142,4 +148,232 @@ test('每周账单兼容恢复重启中断的 sending 与旧版 failed 记录，
  assert.equal(opsCap.status().reports['weekly:2026-11-09'].status, 'failed');
  assert.equal(opsCap.status().reports['weekly:2026-11-09'].nextRetryAt, undefined);
  opsCap.close();
+});
+
+test('Operations 覆盖 OneBot 失联与 Webhook 鉴权异常离线告警', async t => {
+ const dir = folder(t), sent = [];
+ const config = { ...defaultConfig(), emailAlertsEnabled: true, smtpHost: 'smtp.example.com', smtpUser: 'TEST_USER', smtpPassword: 'TEST_SECRET_PASSWORD', emailAlertRecipient: 'admin@example.com' };
+ const probeStates = [
+   { online: true, qq: { state: 'online', label: 'QQ 在线' }, onebot: { reachable: false, errorKind: 'timeout' }, webhook: { unhealthy: false } },
+   { online: true, qq: { state: 'online', label: 'QQ 在线' }, onebot: { reachable: true }, webhook: { unhealthy: true } }
+ ];
+ for (const [idx, napcatProbe] of probeStates.entries()) {
+   const clock = Date.parse('2026-11-10T10:00:00+08:00');
+   const caseDir = join(dir, `case-${idx}`), meterDir = join(dir, `m-${idx}`);
+   const { mkdirSync } = await import('node:fs');
+   mkdirSync(caseDir, { recursive: true });
+   mkdirSync(meterDir, { recursive: true });
+   const ops = new Operations(caseDir, { config }, { log() {} }, { status: async () => napcatProbe }, new TokenUsageService(meterDir), {
+     now: () => clock,
+     sendMail: async (_c, subject, text) => sent.push({ subject, text })
+   });
+   await ops.checkOffline(config);
+   await ops.checkOffline(config);
+   await ops.checkOffline(config);
+   ops.close();
+ }
+ assert.equal(sent.length, 2);
+ assert.match(sent[0].text, /OneBot/);
+ assert.match(sent[1].text, /Webhook/);
+});
+
+test('明确掉线和发送故障持久熔断，邮件开关不影响决策，严格恢复后解锁', async t => {
+ const dir=folder(t), mails=[]; let now=Date.parse('2026-11-20T10:00:00+08:00'), mode='unknown', recoveries=0, onlineCallbacks=0;
+ const config={...defaultConfig(),emailAlertsEnabled:false};
+ const status=async()=>mode==='strict' ? {qq:{state:'online'},onebot:{reachable:true,online:true},account:{fromOnebot:true,userId:'123456789'}}
+   : {qq:{state:mode==='offline'?'offline':'unknown',confirmedOffline:mode==='offline'},onebot:{reachable:false,online:false},account:{fromOnebot:false,userId:''}};
+ const napcat={status,attemptAutoRecovery:async()=>{recoveries++;return {attempted:false,recovered:false,circuitOpen:false};}};
+ const opts={now:()=>now,sendMail:async(...args)=>mails.push(args),onOnline:()=>onlineCallbacks++};
+ const ops=new Operations(dir,{config},{log(){}},napcat,new TokenUsageService(dir),opts);
+ await ops.notifyImmediateOffline({kind:'ws_closed'}); assert.equal(recoveries,0);
+ mode='offline'; await ops.tick(); assert.equal(recoveries,0); await ops.tick(); assert.equal(recoveries,0); await ops.tick(); assert.equal(recoveries,1);
+ ops.close();
+ const restarted=new Operations(dir,{config},{log(){}},napcat,new TokenUsageService(dir),opts);
+ await restarted.notifyImmediateOffline({kind:'kicked',accountId:'123456789',reason:'登录失效'});
+ assert.equal(restarted.status().recovery.circuitKind,'manual'); assert.equal(restarted.status().recovery.circuitOpen,true);
+ for(let i=0;i<5;i++) await restarted.tick(); assert.equal(recoveries,1); assert.equal(mails.length,0);
+ mode='strict'; await restarted.tick(); assert.equal(restarted.status().recovery.circuitOpen,true);
+ assert.equal(restarted.describeConnection(await status()).qq.state,'offline');
+ await restarted.notifySessionVerified({kind:'send_success',at:now+1,accountId:'123456789'});
+ assert.equal(restarted.status().recovery.circuitOpen,false); assert.equal(onlineCallbacks,1);
+ mode='unknown'; await restarted.notifyImmediateOffline({kind:'send_link',accountId:'123456789'});
+ assert.ok(restarted.status().recovery.sendFaultAt); assert.equal(restarted.describeConnection(await status()).qq.state,'unknown');
+ mode='strict'; await restarted.tick(); assert.ok(restarted.status().recovery.sendFaultAt,'只读在线不能解除发送故障');
+ mode='offline'; await restarted.tick();
+ mode='strict'; await restarted.tick();
+ assert.ok(restarted.status().recovery.sendFaultAt,'离线再在线不能伪造已成功发送');
+ restarted.close();
+ const resumed=new Operations(dir,{config},{log(){}},napcat,new TokenUsageService(dir),opts);
+ assert.ok(resumed.status().recovery.sendFaultAt,'重启后仍需等待真实发送确认');
+ await resumed.notifySessionVerified({kind:'send_success',at:now+1,accountId:'999999999'}); assert.ok(resumed.status().recovery.sendFaultAt);
+ await resumed.notifySessionVerified({kind:'send_success',at:now-1,accountId:'123456789'}); assert.ok(resumed.status().recovery.sendFaultAt);
+ await resumed.notifySessionVerified({kind:'send_success',at:now+1});
+ assert.equal(resumed.status().recovery.sendFaultAt,null); assert.equal(resumed.status().recovery.restoredAt,now);
+ assert.equal(onlineCallbacks,2);
+ resumed.close();
+});
+
+test('OneBot 全局暂停跨重启保留，同号只读在线唤醒验证投递，切换新 QQ 账号登录直接解除旧号锁定', async t => {
+ const dir=folder(t);
+ const config={...defaultConfig(),emailAlertsEnabled:false};
+ const meter=new TokenUsageService(dir);
+ let status={qq:{state:'online'},onebot:{reachable:true,online:true},account:{fromOnebot:true,userId:'123456789'}};
+ let verifies=0, resumes=0, interrupted=false;
+ const options={onQqOffline:()=>{interrupted=true;},onQqAvailable:()=>{interrupted=false;},
+   onDeliveryVerify:()=>{assert.equal(interrupted,false);verifies++;},onOnline:()=>{resumes++;}};
+ const makeOps=()=>new Operations(dir,{config},{log(){}},{status:async()=>status},meter,options);
+ const ops=makeOps();
+ t.after(()=>ops.close());
+ await ops.tick();
+ assert.equal(ops.qqDeliveryState(),'ready');
+ status={qq:{state:'unknown'},onebot:{reachable:false,errorKind:'timeout'}};
+ await ops.tick();
+ assert.equal(ops.qqDeliveryState(),'ready','未知超时不证明全局不可用');
+ assert.equal(interrupted,false);
+ status={qq:{state:'unknown'},onebot:{reachable:false,errorKind:'unreachable'}};
+ await ops.tick();
+ assert.equal(ops.qqDeliveryState(),'blocked');
+ assert.equal(ops.status().recovery.faultAccountId,'123456789');
+ assert.equal(interrupted,true);
+ ops.close();
+ const restarted=makeOps();
+ t.after(()=>restarted.close());
+ assert.equal(restarted.qqDeliveryState(),'blocked');
+ status={qq:{state:'online'},onebot:{reachable:true,online:true},account:{fromOnebot:true,userId:'123456789'}};
+ await restarted.tick();
+ assert.equal(restarted.qqDeliveryState(),'verify');
+ assert.equal(verifies,1);
+ assert.equal(resumes,0);
+ await restarted.notifySessionVerified({kind:'send_success',at:Date.now(),accountId:'123456789'});
+ assert.equal(restarted.qqDeliveryState(),'ready');
+ assert.equal(resumes,1);
+ // 旧账号再次被踢下线进入人工熔断，切换为新 QQ 账号在线后应直接解锁。
+ status={qq:{state:'offline',confirmedOffline:true},onebot:{reachable:true,online:false},account:{fromOnebot:false,userId:''}};
+ await restarted.notifyImmediateOffline({kind:'kicked',accountId:'123456789'});
+ assert.equal(restarted.status().recovery.circuitOpen,true);
+ assert.equal(restarted.qqDeliveryState(),'blocked');
+ status={qq:{state:'online'},onebot:{reachable:true,online:true},account:{fromOnebot:true,userId:'987654321'}};
+ await restarted.tick();
+ assert.equal(restarted.status().recovery.circuitOpen,false);
+ assert.equal(restarted.qqDeliveryState(),'ready');
+ assert.equal(resumes,2);
+});
+
+test('同号恢复需严格核验时间与在线账号，切换新 QQ 账号后可直接恢复', async t => {
+ const dir=folder(t), config={...defaultConfig(),emailAlertsEnabled:false};
+ let now=Date.parse('2026-11-20T10:00:00+08:00'), currentAccount='123456789';
+ const napcat={status:async()=>({qq:{state:'online'},onebot:{reachable:true,online:true},
+   account:{fromOnebot:true,userId:currentAccount}})};
+ const makeOps=()=>new Operations(dir,{config},{log(){}},napcat,new TokenUsageService(dir),{now:()=>now});
+ const ops=makeOps();
+ await ops.notifyImmediateOffline({kind:'kicked',accountId:'123456789'});
+ now += 1000;
+ await ops.notifyImmediateOffline({kind:'send_link',accountId:'123456789'});
+ assert.equal(ops.status().recovery.faultAccountId,'123456789');
+ ops.close();
+ const resumed=makeOps();
+ await resumed.notifySessionVerified({kind:'send_success',at:now-1,accountId:'123456789'});
+ assert.ok(resumed.status().recovery.sendFaultAt,'旧故障后的成功发送不能确认后续发送故障已恢复');
+ await resumed.notifySessionVerified({kind:'send_success',at:now+1,accountId:'987654321'});
+ assert.ok(resumed.status().recovery.sendFaultAt,'上报账号与当前 OneBot 实际在线账号不一致不能解除故障');
+ currentAccount='987654321';
+ await resumed.notifySessionVerified({kind:'send_success',at:now+1,accountId:currentAccount});
+ assert.equal(resumed.status().recovery.sendFaultAt,null,'切换新 QQ 账号实际发送成功后应解除旧号故障');
+ resumed.close();
+
+ const legacyDir=folder(t);
+ writeFileSync(join(legacyDir,'operations.json'),JSON.stringify({reports:{},recovery:{sendFaultAt:now,faultAt:now,faultKind:'send_link'}}));
+ const legacy=new Operations(legacyDir,{config},{log(){}},napcat,new TokenUsageService(legacyDir),{now:()=>now});
+ assert.equal(legacy.status().recovery.faultAccountId,null);
+ await legacy.notifySessionVerified({kind:'send_success',at:now+1,accountId:currentAccount});
+ assert.equal(legacy.status().recovery.sendFaultAt,null);
+ legacy.close();
+});
+
+test('取登录二维码失败只发后台链接告警，不自动重启 QQ', async t => {
+ const dir=folder(t); let now=Date.parse('2026-11-20T10:00:00+08:00'), qrCalls=0, restartCalls=0;
+ const sent=[];
+ const config={...defaultConfig(),emailAlertsEnabled:true,consolePublicUrl:'https://bot.example'};
+ const bot={log(){},logs:[{time:new Date(now-1000).toISOString(),level:'warn',message:'OneBot 反向 WebSocket 心跳超时，主动断开死链'}]};
+ const napcat={
+   status:async()=>({qq:{state:'offline',label:'QQ 离线',confirmedOffline:true},onebot:{reachable:true,online:false},webui:{authenticated:true}}),
+   qrcode:async()=>{qrCalls++;throw Error('二维码接口暂不可用');},
+   restart:async()=>{restartCalls++;}
+ };
+ const opts={now:()=>now,autoRecovery:false,qrRetryAttempts:2,qrRetryDelayMs:0,
+   sendMail:async(_config,_subject,text,html,attachments)=>sent.push({text,html,attachments})};
+ const ops=new Operations(dir,{config},bot,napcat,new TokenUsageService(dir),opts);
+ await ops.tick(); await ops.tick(); await ops.tick();
+ assert.equal(qrCalls,2);
+ assert.equal(restartCalls,0);
+ assert.equal(sent.length,1);
+ assert.match(sent[0].text,/https:\/\/bot\.example\/#connection/);
+ assert.match(sent[0].text,/最近两分钟 Bot 运行日志\n2026-11-20 09:58:00 至 2026-11-20 10:00:00（北京时间）\n09:59:59 OneBot 消息链路心跳超时/);
+ assert.match(sent[0].html,/<h1[^>]*>QQ 连接异常<\/h1>/);
+ assert.match(sent[0].html,/href="https:\/\/bot\.example\/#connection"/);
+ assert.match(sent[0].html,/09:59:59<\/td>\s*<td[^>]+>OneBot 消息链路心跳超时/);
+ assert.doesNotMatch(sent[0].html,/cid:qq-login-qr/);
+ assert.equal(sent[0].attachments,undefined);
+ ops.close();
+ const resumed=new Operations(dir,{config},{log(){}},napcat,new TokenUsageService(dir),opts);
+ await resumed.tick();
+ assert.equal(sent.length,1,'邮件去重状态在重启后仍有效');
+ assert.equal(restartCalls,0);
+ resumed.close();
+
+ const successDir=folder(t), sentWithQr=[];
+ const qrNapcat={...napcat,qrcode:async()=>({url:'https://bot.example/qr'})};
+ const withQr=new Operations(successDir,{config},bot,qrNapcat,new TokenUsageService(successDir),{
+   ...opts,renderQr:async()=>Buffer.from('test-image'),
+   sendMail:async(_config,_subject,text,html,attachments)=>sentWithQr.push({text,html,attachments})
+ });
+ await withQr.tick(); await withQr.tick(); await withQr.tick();
+ assert.equal(sentWithQr.length,1);
+ assert.equal(sentWithQr[0].attachments?.[0].filename,'qq-login-qrcode.png');
+ assert.match(sentWithQr[0].html,/cid:qq-login-qr/);
+ assert.match(sentWithQr[0].html,/最近两分钟 Bot 运行日志/);
+ assert.match(sentWithQr[0].html,/09:59:59<\/td>\s*<td[^>]+>OneBot 消息链路心跳超时/);
+ withQr.close();
+});
+
+test('排队的实时掉线保留收到事件时的日志窗口', async t => {
+ const dir=folder(t);
+ let now=Date.parse('2026-11-21T10:00:00+08:00');
+ const config={...defaultConfig(),emailAlertsEnabled:true};
+ const bot={log(){},logs:[{time:new Date(now).toISOString(),source:'napcat_offline',level:'warn',
+  message:'收到 NapCat 实时离线事件：你的账号当前登录已失效，请重新登录。'}]};
+ let sent;
+ const delivered=new Promise(resolve=>{sent=resolve;});
+ const ops=new Operations(dir,{config},bot,{status:async()=>({qq:{state:'offline'},onebot:{reachable:false}})},
+  new TokenUsageService(dir),{now:()=>now,sendMail:async(_config,_subject,text,html)=>sent({text,html})});
+ t.after(()=>ops.close());
+ ops.busy=true;
+ await ops.notifyImmediateOffline({kind:'kicked',reason:'<script>TEST</script>'});
+ now+=180000;
+ bot.logs.length=0;
+ ops.busy=false;
+ ops.drainPendingImmediateOffline();
+ const {text,html}=await delivered;
+ assert.match(text,/09:58:00 至 2026-11-21 10:00:00/);
+ assert.match(text,/10:00:00 NapCat 上报 QQ 登录会话已失效/);
+ assert.match(html,/&lt;script&gt;TEST&lt;\/script&gt;/);
+ assert.doesNotMatch(html,/<script>/);
+});
+
+test('busy 时明确失效立即持久化；旧无类型熔断迁移为 manual；三次确认离线才允许恢复', async t => {
+ const dir=folder(t); let now=Date.parse('2026-11-20T10:00:00+08:00'), mode='unknown', attempts=0;
+ const config={...defaultConfig(),emailAlertsEnabled:false};
+ const napcat={status:async()=>({qq:{state:mode==='offline'?'offline':'unknown',confirmedOffline:mode==='offline'},onebot:{reachable:false,online:false}}),
+   attemptAutoRecovery:async()=>{attempts++;return {attempted:false,recovered:false,circuitOpen:false};}};
+ const ops=new Operations(dir,{config},{log(){}},napcat,new TokenUsageService(dir),{now:()=>now,sendMail:async()=>assert.fail('disabled')});
+ ops.busy=true; await ops.notifyImmediateOffline({kind:'session_invalid'});
+ assert.equal(new Operations(dir,{config},{log(){}},napcat,new TokenUsageService(dir),{now:()=>now}).status().recovery.circuitKind,'manual');
+ ops.busy=false; ops.close();
+ const dir2=folder(t); const fresh=new Operations(dir2,{config},{log(){}},napcat,new TokenUsageService(dir2),{now:()=>now});
+ for(let i=0;i<4;i++) await fresh.tick(); assert.equal(attempts,0);
+ mode='offline'; await fresh.tick(); await fresh.tick(); assert.equal(attempts,0); await fresh.tick(); assert.equal(attempts,1);
+ fresh.close();
+ const dir3=folder(t); writeFileSync(join(dir3,'operations.json'),JSON.stringify({reports:{},recovery:{circuitOpen:true,attempts:[]}}));
+ const legacy=new Operations(dir3,{config},{log(){}},napcat,new TokenUsageService(dir3),{now:()=>now});
+ assert.equal(legacy.status().recovery.circuitKind,'manual'); await legacy.tick(); assert.equal(attempts,1); legacy.close();
 });

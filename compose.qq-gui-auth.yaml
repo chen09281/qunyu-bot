@@ -1,0 +1,36 @@
+name: qunyu
+
+# 可选官方 LinuxQQ 临时图形授信服务（方案 A）：
+# 与 compose.ubuntu.yaml 配合 `--profile qq-gui-auth` 按需启动，绝不自动开机或暴露公网端口。
+# 必须先停止 napcat 容器再启动本服务，两者严格互斥操作同一份 data/napcat/qq 目录。
+services:
+  qq-gui-auth:
+    build:
+      context: ./tools/qq-gui-auth
+      args:
+        NAPCAT_IMAGE: ${UBUNTU_NAPCAT_IMAGE:-mlikiowa/napcat-docker:v4.18.42}
+    hostname: qunyu-qq
+    mac_address: "${UBUNTU_NAPCAT_MAC:-70:85:c2:4a:18:02}"
+    restart: "no"
+    stop_grace_period: 20s
+    mem_limit: 1200m
+    pids_limit: 256
+    profiles: ["qq-gui-auth"]
+    ports:
+      - "127.0.0.1:${QQ_GUI_VNC_PORT:-5900}:5900"
+      - "127.0.0.1:${QQ_GUI_NOVNC_PORT:-6080}:6080"
+    environment:
+      NAPCAT_UID: ${UBUNTU_UID:-1000}
+      NAPCAT_GID: ${UBUNTU_GID:-1000}
+      NAPCAT_PROXY_ADDRESS: ${UBUNTU_NAPCAT_PROXY_HOST:-}
+      NAPCAT_PROXY_PORT: ${UBUNTU_NAPCAT_PROXY_PORT:-}
+      VNC_PASSWORD: ${VNC_PASSWORD:?set VNC_PASSWORD to at least 8 characters}
+      VNC_PORT: 5900
+      NOVNC_PORT: 6080
+    volumes:
+      - "${UBUNTU_DATA_DIR:-./data}/napcat/qq:/app/.config/QQ"
+      - "${UBUNTU_DATA_DIR:-./data}/napcat/machine-id:/etc/machine-id:ro"
+      - "${UBUNTU_DATA_DIR:-./data}/napcat/machine-id:/var/lib/dbus/machine-id:ro"
+    shm_size: 512m
+    ulimits:
+      core: 0

@@ -10,6 +10,7 @@ import { defaultConfig } from '../src/config.mjs';
 import { SubscriptionService } from '../src/subscriptions/service.mjs';
 import { normalizeSource, readFeed, resolveSubscriptionSource } from '../src/subscriptions/feeds.mjs';
 import { internalRsshubBase, rsshubRequest } from '../src/subscriptions/rsshub.mjs';
+import { douyinPostId } from '../src/subscriptions/douyin-source.mjs';
 import { downloadFeedXml, downloadRsshubXml } from '../src/web-images.mjs';
 
 const post = id => ({ id, title: '公告 ' + id, summary: '', link: 'https://example.com/' + id, publishedAt: '2026-10-27T04:00:00Z' });
@@ -46,6 +47,150 @@ test('源读取故障不饿死已持久化的待发消息，重试不重复投�
   await f.service.check(entry.id); assert.equal(f.sent.length, 1); assert.equal(entry.pending.length, 0); assert.match(entry.lastError, /HTTP 503/);
   assert.equal(entry.lastReadFailed, true); await f.service.check(entry.id); assert.equal(f.sent.length, 1);
   assert.equal(JSON.stringify(f.service.status()).includes('SECRET_UPSTREAM_BODY'), false);
+});
+
+test('抖音从备用切到双失败再恢复时，替换本轮状态并保留已读与投递进度', async t => {
+  let clock = Date.parse('2026-10-27T04:00:00Z'), mode = 'official', probeCount = 0, authChecks = 0, failSend = false;
+  const first = '7701283294985575300', next = '7701283294985575301', later = '7701283294985575302';
+  const posts = ids => ids.map(awemeId => ({ ...post(douyinPostId(awemeId)), link: `https://www.douyin.com/video/${awemeId}`, publishedAt: new Date(clock - 10).toISOString() }));
+  const sourceHealth = [], logs = [];
+  const failure = (code, statusCode) => Object.assign(new Error('DOUYIN_COOKIE=secret http://private:1200'), { code, statusCode });
+  const f = fixture(t, { now: () => clock, onHealthChange: status => sourceHealth.push(status), onAuthFailure: () => authChecks++,
+    log: (...args) => logs.push(args), fetchFeed: (entry, settings, { signal }) => readFeed(entry, settings, {
+      signal,
+      readDouyin: async () => {
+        probeCount++;
+        if (mode === 'official') return { title: '抖音作者', items: posts([first]) };
+        if (mode === 'recovered') return { title: '抖音作者', items: posts([later, next]) };
+        if (mode === 'verify') throw failure('DOUYIN_VERIFY', 200);
+        throw failure('DOUYIN_NETWORK');
+      },
+      download: async () => {
+        if (mode !== 'fallback') throw failure('UPSTREAM_HTTP', 503);
+        const rss = xml.replace('</channel>', `<item><guid>legacy-guid</guid><title>新作品</title><link>https://www.douyin.com/video/${next}</link><pubDate>${new Date(clock - 10).toUTCString()}</pubDate></item></channel>`);
+        return { xml: rss };
+      }
+    }) });
+  const entry = f.add('douyin', 'MS4wLjABAAAAabcdefghijk');
+  f.service.onebot = async (_action, params) => { if (failSend) throw Error('QQ offline'); f.sent.push(params); };
+  await f.service.check(entry.id);
+  const officialReadAt = new Date(clock).toISOString();
+  clock += 60000; mode = 'fallback'; failSend = true;
+  await f.service.check(entry.id);
+  const rsshubReadAt = new Date(clock).toISOString();
+  assert.deepEqual(entry.lastFallbacks, ['douyin-rsshub']);
+  assert.deepEqual(f.service.status().entries[0].lastReadSuccessByTransport, { official: officialReadAt, rsshub: rsshubReadAt });
+  assert.equal(entry.pending.length, 1);
+  assert.equal(entry.pending[0].id, douyinPostId(next));
+
+  clock += 60000; mode = 'outage'; failSend = false;
+  const attemptsBeforeOutage = probeCount;
+  await f.service.check(entry.id);
+  assert.equal(probeCount - attemptsBeforeOutage, 2);
+  assert.equal(entry.lastFailureStage, 'reading');
+  assert.equal(f.sent.length, 1, 'the already persisted work was delivered as the read failed');
+  assert.deepEqual(entry.lastFallbacks, []);
+  assert.deepEqual(entry.lastChannels.map(ch => [ch.transport, ch.ok, ch.statusCode]), [['official', false, undefined], ['rsshub', false, 503]]);
+  assert.deepEqual(sourceHealth.at(-1).readChannels, entry.lastChannels);
+  assert.match(entry.lastError, /连接失败.*503/);
+  assert.doesNotMatch(entry.lastError, /登录/);
+  assert.equal(entry.lastReadAt, new Date(clock - 60000).toISOString());
+  assert.equal(authChecks, 0);
+  const saved = readFileSync(f.service.path, 'utf8');
+  assert.deepEqual(JSON.parse(saved).entries[0].lastReadSuccessByTransport, { official: officialReadAt, rsshub: rsshubReadAt });
+  mode = 'verify';
+  const probe = await f.service.probe(entry.id);
+  assert.deepEqual(probe.channels.map(ch => ch.code), ['DOUYIN_VERIFY', 'UPSTREAM_HTTP']);
+  assert.match(probe.error, /抖音登录/);
+  assert.equal(readFileSync(f.service.path, 'utf8'), saved);
+  assert.equal(authChecks, 0, 'a read-only probe does not schedule a login check');
+  assert.doesNotMatch(JSON.stringify([saved, logs, sourceHealth, probe]), /DOUYIN_COOKIE|http:\/\/private/);
+
+  clock += 60000; mode = 'recovered';
+  await f.service.check(entry.id);
+  assert.equal(f.sent.length, 2, 'only the new work is delivered after recovery');
+  assert.equal(entry.pending.length, 0);
+  assert.equal(entry.failures, 0);
+  assert.deepEqual(entry.lastChannels.map(ch => [ch.transport, ch.ok]), [['official', true]]);
+  assert.deepEqual(f.service.status().entries[0].lastReadSuccessByTransport, { official: new Date(clock).toISOString(), rsshub: rsshubReadAt });
+});
+
+test('官方直连兜底串行执行，避免并发浏览器同时直连', async t => {
+  let active = 0, peak = 0, calls = 0; const releases = [];
+  const f = fixture(t, { readDouyinDirect: async () => {
+    calls++; active++; peak = Math.max(peak, active);
+    await new Promise(resolve => releases.push(resolve));
+    active--; return { title: '作者', items: [] };
+  } });
+  const first = f.service.readDouyinDirect('MS4wLjABAAAAabcdefghijk', {});
+  const second = f.service.readDouyinDirect('MS4wLjABAAAAabcdefghijk', {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 1);
+  releases[0](); await first;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 2);
+  releases[1](); await second;
+  assert.equal(peak, 1);
+});
+
+test('未配置代理的官方读取与直连兜底共用队列，取消的排队读取不启动', async t => {
+  const started = [], releases = [];
+  const reader = route => async () => {
+    started.push(route);
+    await new Promise(resolve => releases.push(resolve));
+    return { title: '作者', items: [] };
+  };
+  const f = fixture(t, { readDouyin: reader('official'), readDouyinDirect: reader('fallback') });
+  const first = f.service.readDouyin('first', {});
+  const cancelledRead = new AbortController();
+  const second = f.service.readDouyin('second', { signal: cancelledRead.signal });
+  const cancelledResult = assert.rejects(second, error => error.cancelled === true);
+  const fallback = f.service.readDouyinDirect('third', {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, ['official']);
+  cancelledRead.abort();
+  releases.shift()(); await first;
+  await cancelledResult;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, ['official', 'fallback']);
+  f.store.config.linkDouyinProxyUrl = 'socks5://127.0.0.1:17891';
+  const proxied = f.service.readDouyin('proxied', {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, ['official', 'fallback', 'official']);
+  releases.shift()(); await fallback;
+  releases.shift()(); await proxied;
+});
+
+test('官方直连抛错后释放队列，后来读取仍会执行', async t => {
+  let calls = 0;
+  const f = fixture(t, { readDouyin: async () => {
+    calls++;
+    if (calls === 1) throw new Error('first read failed');
+    return { title: '作者', items: [] };
+  } });
+  const failed = assert.rejects(f.service.readDouyin('first', {}), /first read failed/);
+  const next = f.service.readDouyin('second', {});
+  await failed;
+  await next;
+  assert.equal(calls, 2);
+});
+
+test('订阅服务接入官方直连兜底并保存降级线路状态', async t => {
+  let directCalls = 0;
+  const f = fixture(t, {
+    readDouyin: async () => { throw Object.assign(new Error('proxy failed'), { code: 'DOUYIN_NETWORK' }); },
+    readDouyinDirect: async () => { directCalls++; return { title: '抖音作者', items: [post('direct')] }; },
+    fetchFeed: (entry, settings, options) => readFeed(entry, settings, { ...options,
+      download: async () => { throw Object.assign(new Error('RSSHub failed'), { code: 'UPSTREAM_HTTP', statusCode: 503 }); } })
+  });
+  const entry = f.add('douyin', 'MS4wLjABAAAAabcdefghijk');
+  f.store.config.linkDouyinProxyUrl = 'socks5://127.0.0.1:17891';
+  await f.service.check(entry.id);
+  assert.equal(directCalls, 1); assert.equal(entry.lastReadFailed, false);
+  assert.deepEqual(entry.lastFallbacks, ['douyin-official-direct']);
+  assert.match(entry.lastWarning, /代理读取失败.*官方直连/);
+  assert.deepEqual(entry.lastChannels.map(channel => [channel.transport, channel.ok]),
+    [['official', false], ['rsshub', false], ['official', true]]);
 });
 
 test('已知同名 B 站等待抖音结果时，不占住另一个工作位阻塞其他作者', async t => {

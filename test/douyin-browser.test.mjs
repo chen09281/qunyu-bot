@@ -114,3 +114,109 @@ test('验证对话框完成后恢复登录同步，短暂加载空白不会打�
   assert.equal((await b.snapshot()).state,'verification_required');now+=2000;assert.equal((await b.snapshot()).state,'verification_required');
   now+=1100;const result=await b.snapshot();assert.equal(result.state,'confirming');assert.equal(result.verificationComplete,true);b.close();
 });
+
+test('抖音会话巡检遇到 401/403 或跳转登录页时准确标记 invalid', async () => {
+  const b = new DouyinBrowser();
+  b.sessionId = 'SESS_1';
+  b.authenticated = true;
+  b.message(JSON.stringify({
+    sessionId: 'SESS_1',
+    method: 'Network.responseReceived',
+    params: { requestId: 'req-1', response: { status: 401, url: 'https://creator.douyin.com/web/api/media/user/info/' } }
+  }));
+  assert.equal(b.authenticated, false);
+  assert.equal(b.invalid, true);
+
+  b.invalid = false;
+  b.authenticated = true;
+  b.lastProbeAt = 0;
+  b.call = async method => {
+    if (method === 'Target.createTarget') return { targetId: 'PROBE' };
+    if (method === 'Target.attachToTarget') return { sessionId: 'PROBE_SESSION' };
+    return {};
+  };
+  b.evaluate = async () => ({ __redirectedLogin: true });
+  await b.probeAuthentication();
+  assert.equal(b.authenticated, false);
+  assert.equal(b.invalid, true);
+  b.close();
+});
+
+test('订阅主页慢导航能在读取时限内完成，其他页面操作仍在十秒超时', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const browser = new DouyinBrowser();
+  browser.profile = 'MS4wLjABAAAAabcdefgh';
+  const commands = [];
+  browser.socket = { readyState: 1, send: message => commands.push(JSON.parse(message)), close() {} };
+  t.after(() => browser.close());
+  const navigation = browser.call('Page.navigate', { url: 'https://www.douyin.com/user/' + browser.profile });
+  const other = assert.rejects(browser.call('Network.enable'), /超时/);
+  t.mock.timers.tick(11000);
+  await other;
+  browser.message(JSON.stringify({ id: commands[0].id, result: { frameId: 'main' } }));
+  assert.deepEqual(await navigation, { frameId: 'main' });
+  const stalled = assert.rejects(browser.call('Page.navigate'), { code: 'DOUYIN_TIMEOUT' });
+  t.mock.timers.tick(45000);
+  await stalled;
+});
+
+test('主页观察只接受同会话固定 Document 和目标 UID 作品请求', async () => {
+  const uid = 'MS4wLjABAAAAabcdefgh';
+  const b = new DouyinBrowser(); b.profile = uid; b.sessionId = 'MAIN';
+  b.call = async () => ({ body: '{"aweme_list":[]}' });
+  const event = (method, requestId, url, status = 200, type = 'XHR', sessionId = 'MAIN') =>
+    b.message(JSON.stringify({ sessionId, method, params: { requestId, type, response: { url, status } } }));
+  event('Network.responseReceived', 'evil', 'https://evil.test/user/' + uid, 403, 'Document');
+  event('Network.responseReceived', 'other', 'https://www.douyin.com/aweme/v1/web/aweme/post/?sec_user_id=OTHER', 403);
+  event('Network.responseReceived', 'media', 'https://www.douyin.com/video/123', 403);
+  event('Network.responseReceived', 'wrong-session', 'https://www.douyin.com/user/' + uid, 403, 'Document', 'OTHER');
+  assert.equal(b.profileFailure, undefined);
+  event('Network.responseReceived', 'page', 'https://www.douyin.com/user/' + uid, 403, 'Document');
+  assert.deepEqual(b.profileFailure, { code: 'DOUYIN_HTTP', statusCode: 403 });
+  b.profileFailure = undefined;
+  event('Network.responseReceived', 'post', 'https://www.douyin.com/aweme/v1/web/aweme/post/?sec_user_id=' + uid, 200);
+  b.message(JSON.stringify({ sessionId: 'MAIN', method: 'Network.loadingFinished', params: { requestId: 'post', encodedDataLength: 30 } }));
+  await new Promise(setImmediate);
+  assert.deepEqual(b.profileData, { aweme_list: [] }); assert.equal(b.profileFailure, undefined); b.close();
+});
+
+test('目标作品网络、HTTP、验证、格式错误只输出有限错误码', async () => {
+  const uid = 'MS4wLjABAAAAabcdefgh';
+  const url = 'https://www.douyin.com/aweme/v1/web/aweme/post/?sec_user_id=' + uid;
+  const b = new DouyinBrowser(); b.profile = uid; b.sessionId = 'MAIN';
+  const event = (method, params) => b.message(JSON.stringify({ sessionId: 'MAIN', method, params }));
+  event('Network.responseReceived', { requestId: 'rate', response: { url, status: 429 } });
+  assert.deepEqual(b.profileFailure, { code: 'DOUYIN_RATE_LIMIT', statusCode: 429 });
+  event('Network.responseReceived', { requestId: 'auth', response: { url, status: 401 } });
+  assert.deepEqual(b.profileFailure, { code: 'DOUYIN_AUTH', statusCode: 401 });
+  event('Network.responseReceived', { requestId: 'large', response: { url, status: 200 } });
+  event('Network.loadingFinished', { requestId: 'large', encodedDataLength: 3 * 1024 * 1024 });
+  assert.deepEqual(b.profileFailure, { code: 'DOUYIN_FORMAT', statusCode: 200 });
+  event('Network.requestWillBeSent', { requestId: 'failed', request: { url, method: 'GET' } });
+  event('Network.loadingFailed', { requestId: 'failed', errorText: 'PRIVATE_URL' });
+  assert.deepEqual(b.profileFailure, { code: 'DOUYIN_FORMAT', statusCode: 200 });
+  b.profileFailure = undefined;
+  event('Network.loadingFailed', { requestId: 'unrelated', errorText: 'PRIVATE_URL' });
+  assert.equal(b.profileFailure, undefined);
+  event('Network.requestWillBeSent', { requestId: 'failed2', request: { url, method: 'GET' } });
+  event('Network.loadingFailed', { requestId: 'failed2', errorText: 'PRIVATE_URL' });
+  assert.deepEqual(b.profileFailure, { code: 'DOUYIN_NETWORK' }); b.close();
+});
+
+test('作品坏 JSON 与 CDP 读取失败分别分类，取消的导航请求不算网络故障', async () => {
+  const uid = 'MS4wLjABAAAAabcdefgh', url = 'https://www.douyin.com/aweme/v1/web/aweme/post/?sec_user_id=' + uid;
+  const b = new DouyinBrowser(); b.profile = uid; b.sessionId = 'MAIN';
+  const event = (method, params) => b.message(JSON.stringify({ sessionId: 'MAIN', method, params }));
+  b.call = async () => ({ body: '<html>blocked</html>' });
+  event('Network.responseReceived', { requestId: 'bad', response: { url, status: 200 } });
+  event('Network.loadingFinished', { requestId: 'bad', encodedDataLength: 20 }); await new Promise(setImmediate);
+  assert.deepEqual(b.profileFailure, { code: 'DOUYIN_FORMAT', statusCode: 200 });
+  b.profileFailure = undefined; b.call = async () => { throw Error('PRIVATE_CDP_ERROR'); };
+  event('Network.responseReceived', { requestId: 'cdp', response: { url, status: 200 } });
+  event('Network.loadingFinished', { requestId: 'cdp', encodedDataLength: 20 }); await new Promise(setImmediate);
+  assert.deepEqual(b.profileFailure, { code: 'DOUYIN_NETWORK' });
+  b.profileFailure = undefined;
+  event('Network.requestWillBeSent', { requestId: 'cancel', request: { url, method: 'GET' } });
+  event('Network.loadingFailed', { requestId: 'cancel', canceled: true, errorText: 'net::ERR_ABORTED' });
+  assert.equal(b.profileFailure, undefined); b.close();
+});

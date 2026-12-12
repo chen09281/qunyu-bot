@@ -4,6 +4,40 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromiumPath } from './douyin-browser.mjs';
 
+// 限制全进程同时启动的无头 Chromium 帮助图渲染数量，防止突发请求挤占内存
+const MAX_CONCURRENT_HELP_RENDERS = 2;
+let activeHelpRenders = 0;
+const helpRenderWaiters = [];
+
+async function acquireHelpRenderSlot(signal) {
+  if (signal?.aborted) throw new Error('渲染已取消');
+  if (activeHelpRenders < MAX_CONCURRENT_HELP_RENDERS) {
+    activeHelpRenders++;
+    return;
+  }
+  await new Promise((resolve, reject) => {
+    const entry = { resolve, reject };
+    const onAbort = () => {
+      const idx = helpRenderWaiters.indexOf(entry);
+      if (idx >= 0) helpRenderWaiters.splice(idx, 1);
+      reject(new Error('渲染已取消'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    entry.cleanup = () => signal?.removeEventListener('abort', onAbort);
+    helpRenderWaiters.push(entry);
+  });
+}
+
+function releaseHelpRenderSlot() {
+  const next = helpRenderWaiters.shift();
+  if (next) {
+    next.cleanup?.();
+    next.resolve();
+    return;
+  }
+  activeHelpRenders = Math.max(0, activeHelpRenders - 1);
+}
+
 export class HelpImage {
   constructor({ executable = chromiumPath(), page, width, height, label } = {}) {
     this.page = page; this.size = { width, height }; this.label = label;
@@ -16,9 +50,14 @@ export class HelpImage {
   }
   async render() {
     if (!this.executable) throw new Error(`${this.label}需要 Chromium`);
-    const directory = mkdtempSync(join(tmpdir(), 'qqbot-help-image-'));
-    const path = join(directory, 'help.png'), controller = new AbortController();
+    const controller = new AbortController();
     this.controllers.add(controller);
+    await acquireHelpRenderSlot(controller.signal).catch(err => {
+      this.controllers.delete(controller);
+      throw err;
+    });
+    const directory = mkdtempSync(join(tmpdir(), 'qqbot-help-image-'));
+    const path = join(directory, 'help.png');
     try {
       await new Promise((resolve, reject) => {
         const child = spawn(this.executable, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
@@ -44,6 +83,7 @@ export class HelpImage {
       this.cached = 'base64://' + bytes.toString('base64');
       return this.cached;
     } finally {
+      releaseHelpRenderSlot();
       this.controllers.delete(controller); rmSync(directory, { recursive: true, force: true });
     }
   }

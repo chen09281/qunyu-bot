@@ -6,7 +6,10 @@ export function accountStatus(account) {
   if (!account.last) return { key: 'pending', label: '尚未执行' };
   const items = account.last.items || [];
   if (!items.length) return { key: 'pending', label: '暂无完成结果' };
-  if (items.every(item => ['success', 'already'].includes(item.status))) return { key: 'success', label: '签到完成' };
+  if (items.every(item => ['success', 'already'].includes(item.status))
+    || (account.platform === 'miyoushe' && items.some(item => ['success', 'already'].includes(item.status)) && items.every(item => ['success', 'already', 'missing'].includes(item.status)))) {
+    return { key: 'success', label: '签到完成' };
+  }
   if (items.every(item => item.status === 'cancelled')) return { key: 'pending', label: '任务已暂停' };
   return { key: 'attention', label: '需要处理' };
 }

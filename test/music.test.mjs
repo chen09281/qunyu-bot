@@ -255,3 +255,13 @@ test('真实 FFmpeg 对 M4A 输出 30 秒片段，完整版保留 65 秒', { ski
     assert.equal(prepared.mode, full ? 'full' : 'chorus'); prepared.cleanup();
   }
 });
+
+test('音乐点播收紧单字“放”避免聊天误触发，且空白自定义曲名不匹配所有对话', async t => {
+  assert.equal(musicRequest('明天终于放假了纸飞机见'), null);
+  assert.equal(musicRequest('放学路上听纸飞机怎么样'), null);
+  assert.deepEqual(musicRequest('放一首纸飞机'), { type: 'song', title: '纸飞机' });
+
+  const service = new MusicService(folder(t));
+  service.customTracks = [{ title: '!!!', artistName: 'custom', aliases: ['---'] }];
+  assert.equal(service.request('我想听歌'), null);
+});

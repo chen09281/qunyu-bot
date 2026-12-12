@@ -6,6 +6,20 @@ import { dirname } from 'node:path';
 const conversationScope = event => event.message_type === 'private' ? 'private' : String(event.group_id);
 export const conversationKey = event => `${event.self_id}:${conversationScope(event)}:${event.user_id}`;
 export const contextCharacterLimit = 24000;
+const escapeLike = value => String(value).replace(/[\\%_]/g, match => `\\${match}`);
+const likeEscape = "ESCAPE '\\'";
+const boundedInteger = (value, minimum, maximum, fallback) => {
+  const number = Number(value);
+  return Number.isSafeInteger(number) ? Math.max(minimum, Math.min(maximum, number)) : fallback;
+};
+const beijingTime = value => {
+  const timestamp = Number(value);
+  return Number.isFinite(timestamp) && timestamp > 0
+    ? new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit',
+      day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(new Date(timestamp))
+    : '时间未知';
+};
+const markdownInline = value => String(value ?? '').replace(/[\r\n]+/g, ' ').slice(0, 100);
 
 export class Conversations {
   constructor(path = ':memory:') {
@@ -110,6 +124,88 @@ export class Conversations {
       user_name AS userName, created_at AS createdAt, updated_at AS updatedAt, last_message AS lastMessage, epoch
       FROM conversations ${where} ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`).all(pattern, pattern, pattern, limit, offset);
     return { items, total, hasMore: offset + items.length < total };
+  }
+  searchMessages({ query = '', scope = '', groupId = '', userId = '', model = '', status = '',
+    dateFrom = null, dateTo = null, limit = 30, offset = 0 } = {}) {
+    if (this.closed) return { total: 0, items: [], hasMore: false };
+    const where = [], params = [];
+    const term = String(query ?? '').trim().slice(0, 200);
+    if (term) {
+      const pattern = `%${escapeLike(term)}%`;
+      where.push(`(t.prompt LIKE ? ${likeEscape} OR t.reply LIKE ? ${likeEscape} OR c.user_name LIKE ? ${likeEscape}
+        OR c.user_id LIKE ? ${likeEscape} OR c.group_id LIKE ? ${likeEscape})`);
+      params.push(pattern, pattern, pattern, pattern, pattern);
+    }
+    if (scope === 'group') where.push("c.group_id <> 'private'");
+    else if (scope === 'private') where.push("c.group_id = 'private'");
+    if (String(groupId ?? '').trim()) { where.push('c.group_id = ?'); params.push(String(groupId).trim()); }
+    if (String(userId ?? '').trim()) { where.push('c.user_id = ?'); params.push(String(userId).trim()); }
+    if (String(model ?? '').trim()) { where.push('t.model = ?'); params.push(String(model).trim()); }
+    if (String(status ?? '').trim()) { where.push('t.status = ?'); params.push(String(status).trim()); }
+    const from = Number(dateFrom), to = Number(dateTo);
+    if (dateFrom !== null && dateFrom !== '' && Number.isFinite(from)) { where.push('t.created_at >= ?'); params.push(from); }
+    if (dateTo !== null && dateTo !== '' && Number.isFinite(to)) { where.push('t.created_at <= ?'); params.push(to); }
+    const safeLimit = boundedInteger(limit, 1, 200, 30), safeOffset = boundedInteger(offset, 0, Number.MAX_SAFE_INTEGER, 0);
+    const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const total = this.db.prepare(`SELECT count(*) AS total FROM conversation_turns t
+      JOIN conversations c ON c.id = t.conversation_id ${clause}`).get(...params).total;
+    const items = this.db.prepare(`SELECT t.id AS turnId, t.conversation_id AS conversationId, c.bot_id AS botId,
+      c.group_id AS groupId, c.user_id AS userId, c.user_name AS userName, t.prompt, t.reply, t.status,
+      t.model, t.tokens, t.error, t.created_at AS createdAt, t.updated_at AS updatedAt
+      FROM conversation_turns t JOIN conversations c ON c.id = t.conversation_id ${clause}
+      ORDER BY t.id DESC LIMIT ? OFFSET ?`).all(...params, safeLimit, safeOffset);
+    return { total, items, hasMore: safeOffset + items.length < total };
+  }
+  exportConversation(id, { format = 'json', scope = 'thread' } = {}) {
+    if (this.closed || !id) return null;
+    if (!['json', 'markdown'].includes(format)) throw new Error('导出格式无效');
+    const source = this.db.prepare('SELECT bot_id, group_id, user_id FROM conversations WHERE id = ?').get(id);
+    if (!source) return null;
+    let session, clause, params, members = null;
+    if (scope === 'thread') {
+      const data = this.thread(id);
+      if (!data) return null;
+      session = data.session; members = data.members;
+      clause = "c.bot_id = ? AND c.group_id = ? AND (c.group_id <> 'private' OR c.user_id = ?)";
+      params = [source.bot_id, source.group_id, source.user_id];
+    } else {
+      const data = this.detail(id);
+      if (!data) return null;
+      session = data.session;
+      clause = 't.conversation_id = ?';
+      params = [id];
+    }
+    const turns = this.db.prepare(`SELECT t.id, t.conversation_id AS conversationId, c.bot_id AS botId,
+      c.group_id AS groupId, c.user_id AS userId, c.user_name AS userName, t.epoch, t.prompt, t.reply,
+      t.status, t.model, t.tokens, t.error, t.created_at AS createdAt, t.updated_at AS updatedAt, t.log_id AS logId
+      FROM conversation_turns t JOIN conversations c ON c.id = t.conversation_id
+      WHERE ${clause} ORDER BY t.id ASC LIMIT 10000`).all(...params);
+    const safeId = String(id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+    const stamp = beijingTime(Date.now()).replace(/[^0-9]/g, '').slice(0, 14);
+    if (format === 'json') {
+      return { filename: `conversation-${safeId}-${stamp}.json`, contentType: 'application/json; charset=utf-8',
+        content: JSON.stringify({ session, turns }, null, 2), count: turns.length };
+    }
+    const privateChat = session.groupId === 'private';
+    const lines = ['# 会话记录', '',
+      `- 导出时间：${beijingTime(Date.now())}（北京时间）`,
+      `- 会话类型：${privateChat ? '私聊' : `群聊（群号 ${session.groupId}）`}`];
+    if (privateChat) lines.push(`- 成员：${markdownInline(session.userName) || '未知'}（${session.userId}）`);
+    else {
+      lines.push(`- 群成员数：${session.memberCount}`, `- 会话数：${turns.length}`);
+      const names = (members || []).slice(0, 50)
+        .map(member => `${markdownInline(member.userName) || '未知'}（${member.userId}）`).join('、');
+      if (names) lines.push(`- 群成员：${names}`);
+    }
+    for (const [index, turn] of turns.entries()) {
+      lines.push('', `## 第 ${index + 1} 轮 · ${beijingTime(turn.createdAt)}`, '',
+        `- 提问者：${markdownInline(turn.userName) || '未知'}（${turn.userId}）`,
+        `- 状态：${markdownInline(turn.status)}`, `- 模型：${markdownInline(turn.model)}`, '', '**提问：**', '', turn.prompt,
+        '', '**回复：**', '', turn.reply || '（暂无回复）');
+      if (turn.error) lines.push('', `- 错误：${markdownInline(turn.error)}`);
+    }
+    return { filename: `conversation-${safeId}-${stamp}.md`, contentType: 'text/markdown; charset=utf-8',
+      content: `${lines.join('\n')}\n`, count: turns.length };
   }
   // The admin view groups members without changing their independent model memory.
   threads({ search = '', offset = 0, limit = 50 } = {}) {
@@ -225,6 +321,10 @@ export class Conversations {
       return { conversations, turns };
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
+  checkpoint() {
+    if (this.closed) return;
+    try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
+  }
   vacuum() {
     if (this.closed) return;
     try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM;'); } catch {}
@@ -232,6 +332,7 @@ export class Conversations {
   close() {
     if (this.closed) return;
     this.db.exec("UPDATE conversation_turns SET status = 'interrupted', error = '服务中断，未确认完成' WHERE status IN ('generating', 'sending')");
+    try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
     this.db.close(); this.closed = true;
   }
 }

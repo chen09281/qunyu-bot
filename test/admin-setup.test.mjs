@@ -21,16 +21,22 @@ const credentials={username:'delivery_admin',password:'password8',confirmPasswor
 
 test('全新安装没有默认账号或明文密码，必须先创建管理员；初始化仍受同源保护',async t=>{
   const f=await fixture(t);
+  const setupPath=join(f.dir,'admin-setup-code.txt');
+  const setupCode=readFileSync(setupPath,'utf8').trim();
+  assert.match(setupCode,/^[a-f0-9]{64}$/);
+  assert.equal(statSync(setupPath).mode & 0o777,0o600);
   assert.deepEqual(await (await fetch(f.url+'/api/setup')).json(),{required:true});
   assert.equal(existsSync(join(f.dir,'admin.json')),false);assert.equal(existsSync(join(f.dir,'initial-password.txt')),false);
   assert.equal((await fetch(f.url+'/api/config')).status,401);
   assert.equal((await f.post('login',{username:'admin',password:'password8'})).status,409);
   assert.equal((await f.post('setup-admin',credentials,{Origin:'https://evil.test'})).status,403);
+  assert.equal((await f.post('setup-admin',credentials)).status,403);
   for(const data of [{...credentials,username:'ab'},{...credentials,username:'bad name'},{...credentials,password:'short',confirmPassword:'short'}, {...credentials,confirmPassword:'different'}]){
-    assert.equal((await f.post('setup-admin',data)).status,400);
+    assert.equal((await f.post('setup-admin',{...data,setupCode})).status,400);
     assert.equal(existsSync(join(f.dir,'admin.json')),false);
   }
-  const created=await f.post('setup-admin',credentials);assert.equal(created.status,201);
+  const created=await f.post('setup-admin',{...credentials,setupCode});assert.equal(created.status,201);
+  assert.equal(existsSync(setupPath),false);
   const Cookie=created.headers.get('set-cookie').split(';')[0];
   assert.deepEqual(await (await fetch(f.url+'/api/setup')).json(),{required:false});
   assert.equal((await (await fetch(f.url+'/api/session',{headers:{Cookie}})).json()).username,credentials.username);

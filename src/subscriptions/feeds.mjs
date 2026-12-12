@@ -3,6 +3,7 @@ import { publicImageUrl } from '../images.mjs';
 import { downloadFeedXml, downloadRsshubXml, downloadWebPage } from '../web-images.mjs';
 import { gameInfo, normalizeGame } from './games.mjs';
 import { rsshubRequest } from './rsshub.mjs';
+import { douyinChannelResult, douyinLoginHint, douyinNeedsAuth, douyinPostId, douyinReadChannel } from './douyin-source.mjs';
 
 let parser;
 export const parserSetupMessage = '缺少订阅解析依赖，请在应用目录执行 npm ci，或重新构建 Docker 镜像';
@@ -101,6 +102,18 @@ export function plainText(value, limit = 600) {
     .replace(/<[^>]*>/g, ' ').replace(/&(?:nbsp|amp|lt|gt|quot|apos);/g, s => ({ '&nbsp;': ' ', '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" })[s])
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, limit);
 }
+function rsshubFailure(channel, error) {
+  const statusCode = Number(error?.statusCode);
+  const reasons = { ETIMEDOUT: 'RSSHub 读取超时', ENOTFOUND: 'RSSHub 域名解析失败', EAI_AGAIN: 'RSSHub 域名解析暂时失败',
+    ECONNREFUSED: 'RSSHub 拒绝连接', ECONNRESET: 'RSSHub 连接中断', FEED_HTML: 'RSSHub 返回网页', FEED_FORMAT: 'RSSHub 返回格式无效',
+    RSS_PARSER_MISSING: '缺少 RSS 解析依赖', RESPONSE_TOO_LARGE: 'RSSHub 响应过大' };
+  const code = ['UPSTREAM_HTTP', ...Object.keys(reasons)].includes(error?.code) ? error.code : '';
+  const hasHttpError = Number.isInteger(statusCode) && statusCode >= 400 && statusCode <= 599;
+  return { channel, transport: 'rsshub', ok: false,
+    error: hasHttpError ? `RSSHub HTTP ${statusCode}` : reasons[code] || 'RSSHub 读取失败',
+    ...(code ? { code } : {}),
+    ...(hasHttpError ? { statusCode } : {}) };
+}
 const unescapeUrl = value => String(value || '').replace(/&amp;/gi, '&').replace(/&#(?:x([\da-f]+)|(\d+));/gi,
   (all, hex, number) => { const code = parseInt(hex || number, hex ? 16 : 10); return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''; });
 export function feedImages(item, base) {
@@ -157,11 +170,97 @@ export async function parseFeed(xml, url) {
   if (parsed.items.length && !items.size) throw new Error('订阅源没有可用的公网文章链接');
   return { title: plainText(parsed.title, 120), items: [...items.values()] };
 }
-export async function readFeed(subscription, settings, { signal, download, readDouyin, readBilibili } = {}) {
+
+async function readDouyinSubscription(subscription, settings, { signal, download, readDouyin, readDouyinDirect }) {
+  const channels = [];
+  const official = async (timeoutMs) => {
+    signal?.throwIfAborted();
+    const feed = await readDouyin(subscription.source, { signal, ...(timeoutMs ? { timeoutMs } : {}) });
+    signal?.throwIfAborted();
+    if (!feed?.items?.length) throw Object.assign(new Error('未返回作品'), { code: 'DOUYIN_EMPTY', statusCode: 200 });
+    return feed;
+  };
+  let retryOfficial = false;
+  if (readDouyin) {
+    try {
+      return { ...await official(), channels: [douyinReadChannel('official')], fallbacks: [] };
+    } catch (error) {
+      signal?.throwIfAborted();
+      channels.push(douyinReadChannel('official', error));
+      retryOfficial = ['DOUYIN_TIMEOUT', 'DOUYIN_NETWORK'].includes(error.code) && ![401, 403, 429].includes(error.statusCode);
+    }
+  }
+
+  try {
+    signal?.throwIfAborted();
+    const request = rsshubRequest({ ...settings, rsshubUrl: rsshubBase(settings.rsshubUrl) }, rsshubRoute(subscription));
+    const result = await (download || downloadRsshubXml)(request.url, { ...request, signal });
+    signal?.throwIfAborted();
+    if (result.stale || result.cacheAgeSeconds > Math.max(30, (settings.intervalMinutes || 10) * 3) * 60) {
+      throw Object.assign(new Error('返回过期缓存'), { code: 'DOUYIN_STALE', statusCode: 200 });
+    }
+    let feed;
+    try { feed = await parseFeed(result.xml, result.url || request.url); }
+    catch (error) {
+      if (error.code === 'RSS_PARSER_MISSING') throw error;
+      throw Object.assign(new Error('订阅格式无效'), { code: 'FEED_FORMAT', statusCode: 200 });
+    }
+    signal?.throwIfAborted();
+    if (!feed.items.length) throw Object.assign(new Error('未返回作品'), { code: 'DOUYIN_EMPTY', statusCode: 200 });
+    const items = new Map();
+    for (const item of feed.items) {
+      const url = new URL(item.link);
+      if (!['www.douyin.com', 'douyin.com', 'www.iesdouyin.com', 'iesdouyin.com'].includes(url.hostname)) continue;
+      const match = /^\/(?:mobile\/)?(video|note)\/(\d{10,30})\/?$/.exec(url.pathname);
+      if (!match) continue;
+      const [, kind, awemeId] = match;
+      const id = douyinPostId(awemeId);
+      items.set(id, { ...item, id, channel: 'douyin', contentKind: kind === 'note' ? 'photo' : 'video',
+        ...(item.id !== id ? { legacyId: item.id } : {}) });
+    }
+    if (!items.size) throw Object.assign(new Error('没有有效的抖音作品'), { code: 'DOUYIN_FORMAT', statusCode: 200 });
+    const fallbackUsed = channels.length > 0;
+    const warning = channels.some(douyinNeedsAuth) ? `抖音官方线路${channels[0].error}，${douyinLoginHint}` : '';
+    return { ...feed, items: [...items.values()], channels: [...channels, { ...douyinReadChannel('rsshub'), fallbackUsed }],
+      fallbacks: fallbackUsed ? ['douyin-rsshub'] : [], warnings: warning ? [warning] : [] };
+  } catch (error) {
+    signal?.throwIfAborted();
+    channels.push(douyinReadChannel('rsshub', error));
+    if (error.statusCode === 429) retryOfficial = false;
+  }
+
+  if (retryOfficial) {
+    try {
+      const feed = await official(20000);
+      return { ...feed, channels: [douyinReadChannel('official'), channels[1]], fallbacks: [] };
+    } catch (error) {
+      signal?.throwIfAborted();
+      channels[0] = douyinReadChannel('official', error);
+    }
+  }
+
+  if (readDouyinDirect && ['DOUYIN_NETWORK', 'DOUYIN_TIMEOUT'].includes(channels[0]?.code)) {
+    try {
+      const feed = await readDouyinDirect(subscription.source, { signal });
+      if (!feed?.items?.length) throw Object.assign(new Error('未返回作品'), { code: 'DOUYIN_EMPTY', statusCode: 200 });
+      return { ...feed, channels: [...channels, { ...douyinReadChannel('official'), route: 'direct', fallbackUsed: true }],
+        fallbacks: ['douyin-official-direct'], warnings: [...(feed.warnings || []), '抖音代理读取失败，已使用官方直连；请检查家宽代理。'] };
+    } catch (error) {
+      signal?.throwIfAborted();
+      channels.push(douyinReadChannel('official', { code: error?.code, statusCode: error?.statusCode, route: 'direct' }));
+    }
+  }
+
+  const reason = channels.map(douyinChannelResult).join('；');
+  throw Object.assign(new Error(reason), { code: channels.length === 1 ? channels[0].code : 'DOUYIN_READ_FAILED', channels });
+}
+
+export async function readFeed(subscription, settings, { signal, download, readDouyin, readDouyinDirect, readBilibili } = {}) {
   if (subscription.type === 'game') {
     const { readGameFeed } = await import('./game-feeds.mjs');
     return readGameFeed(subscription.source, settings, { signal });
   }
+  if (subscription.type === 'douyin') return readDouyinSubscription(subscription, settings, { signal, download, readDouyin, readDouyinDirect });
   await getParser();
   if (subscription.type === 'bilibili') {
     const source = normalizeSource('bilibili', subscription.source);
@@ -174,16 +273,31 @@ export async function readFeed(subscription, settings, { signal, download, readD
         return { ...feed, channels: [{ channel, transport: 'rsshub', ok: true, fallbackUsed: false }] };
       } catch (error) {
         if (channel !== 'dynamic' || !readBilibili) throw error;
-        const feed = await readBilibili(source, { signal });
-        return { ...feed, channels: [{ channel, transport: 'rsshub', ok: false, error: 'RSSHub 动态读取失败' },
-          { channel, transport: 'official', ok: true, fallbackUsed: true }], fallbacks: ['bilibili-official-dynamic'] };
+        try {
+          const feed = await readBilibili(source, { signal });
+          return { ...feed, channels: [rsshubFailure(channel, error),
+            { channel, transport: 'official', ok: true, fallbackUsed: true }], fallbacks: ['bilibili-official-dynamic'] };
+        } catch (officialError) {
+          throw Object.assign(new Error(officialError?.message || error.message), {
+            code: officialError?.code || error.code,
+            officialFailure: true,
+            channels: [rsshubFailure(channel, error),
+              { channel, transport: 'official', ok: false, error: 'B 站官方动态读取失败' }]
+          });
+        }
       }
     }));
     signal?.throwIfAborted();
     const successfulSources = [], warnings = [], combined = new Map(); let title = '';
     results.forEach((result, index) => {
       const channel = channels[index];
-      if (result.status === 'rejected') { warnings.push(`B 站${index ? '动态' : '投稿'}暂时无法读取，请检查 RSSHub 对应路由；恢复后自动重试。`); return; }
+      if (result.status === 'rejected') {
+        const authErr = /登录|Cookie|-101|-352|verify|login/i.test(`${result.reason?.code || ''} ${result.reason?.message || ''}`);
+        warnings.push(index && result.reason?.officialFailure && authErr
+          ? 'B 站动态 RSSHub 与官方接口均不可用（请检查 B 站扫码登录态是否失效）。'
+          : `B 站${index ? '动态' : '投稿'}暂时无法读取，请检查 RSSHub 对应路由；恢复后自动重试。`);
+        return;
+      }
       successfulSources.push(channel);
       title ||= result.value.title.replace(/的\s*bilibili\s*动态$/i, '的 bilibili 空间');
       for (const item of result.value.items) {
@@ -195,27 +309,21 @@ export async function readFeed(subscription, settings, { signal, download, readD
           ...(item.ownVideo || channel === 'video' ? { contentKind: 'video' } : {}) });
       }
     });
-    if (!successfulSources.length) throw results[0].reason;
-    const channelHealth = results.filter(result => result.status === 'fulfilled').flatMap(result => result.value.channels || []);
+    const channelHealth = results.flatMap((result, index) => result.status === 'fulfilled'
+      ? result.value.channels
+      : result.reason?.channels || [rsshubFailure(channels[index], result.reason)]);
+    if (!successfulSources.length) {
+      const officialReason = results[1]?.status === 'rejected' && results[1].reason?.officialFailure
+        && /登录|Cookie|-101|-352|login/i.test(`${results[1].reason?.code || ''} ${results[1].reason?.message || ''}`)
+        ? results[1].reason : null;
+      const failure = officialReason || results[0].reason;
+      failure.channels = channelHealth;
+      throw failure;
+    }
     const fallbacks = results.filter(result => result.status === 'fulfilled').flatMap(result => result.value.fallbacks || []);
-    for (const [index, result] of results.entries()) if (result.status === 'rejected') channelHealth.push({ channel: channels[index], transport: 'rsshub', ok: false, error: 'RSSHub 读取失败' });
     return { title, items: [...combined.values()].sort((a, b) => b.publishedAt.localeCompare(a.publishedAt)), successfulSources, warnings, channels: channelHealth, fallbacks };
   }
-  let douyinError;
-  if (subscription.type === 'douyin' && readDouyin) {
-    try { const feed = await readDouyin(subscription.source, { signal });
-      return { ...feed, channels: [{ channel: 'douyin', transport: 'official', ok: true, fallbackUsed: false }], fallbacks: [] }; }
-    catch (error) { signal?.throwIfAborted(); douyinError = error; }
-  }
   const url = sourceUrl(subscription, settings);
-  const hub = ['bilibili', 'douyin'].includes(subscription.type);
-  const request = hub ? rsshubRequest(settings, rsshubRoute(subscription)) : { timeout: 25 };
-  try {
-    const result = await (download || (hub ? downloadRsshubXml : downloadFeedXml))(url, { ...request, ...(douyinError ? { timeout: 25 } : {}), signal });
-    const feed = await parseFeed(result.xml, result.url || url);
-    if (subscription.type === 'douyin' && !feed.items.length) throw Object.assign(new Error('抖音未返回作品'), { code: 'DOUYIN_EMPTY' });
-    if (subscription.type === 'douyin') return { ...feed, channels: [...(douyinError ? [{ channel: 'douyin', transport: 'official', ok: false, error: '抖音官方读取失败' }] : []),
-      { channel: 'douyin', transport: 'rsshub', ok: true, fallbackUsed: Boolean(douyinError) }], fallbacks: douyinError ? ['douyin-rsshub'] : [] };
-    return feed;
-  } catch (error) { throw douyinError?.code === 'DOUYIN_BROWSER_MISSING' ? error : douyinError || error; }
+  const result = await (download || downloadFeedXml)(url, { timeout: 25, signal });
+  return parseFeed(result.xml, result.url || url);
 }

@@ -35,6 +35,9 @@ function portAvailable(port, host = '127.0.0.1') {
   });
 }
 export async function deploy() {
+  if (process.getuid?.() === 0) {
+    throw new Error('不能使用 root 用户（uid 0）运行部署；请使用普通用户配合 docker 组执行 npm run deploy。');
+  }
   const env = { ...process.env, PATH: dockerPath === 'docker' ? process.env.PATH : `${dirname(dockerPath)}:${process.env.PATH || ''}`,
     BOT_UID: String(process.getuid?.() ?? 1000), BOT_GID: String(process.getgid?.() ?? 1000),
     BOT_DATA_DIR: resolve(process.env.DATA_DIR || resolve(root, 'data')), BOT_PORT: process.env.BOT_PORT || process.env.PORT || '3080',
@@ -67,11 +70,22 @@ export async function deploy() {
     }
     if (!ownedPort) throw new Error(`端口 ${port} 正被本机后台占用。请先在运行 npm start 的终端按 Ctrl+C 停止服务，再执行 npm run deploy。`);
   }
+  const buildCode = await new Promise((resolve, reject) => {
+    const child = spawn(dockerPath, [...compose, 'build', 'qq-bot'], { cwd: root, env, stdio: 'inherit' });
+    child.once('error', reject); child.once('close', resolve);
+  });
+  if (buildCode !== 0) throw new Error('qq-bot 镜像构建失败。请修复上方构建错误后再次运行 npm run deploy。');
+  command([...compose, 'stop', 'qq-bot'], env);
   const prepared = await prepareNapcat(env.BOT_DATA_DIR, process.env.ADMIN_PASSWORD || '');
   console.log('已准备 NapCat 与机器人配置，原管理密码和机器人配置已保留。');
   console.log(`配置迁移备份：${prepared.backup}`);
+  const napcatCode = await new Promise((resolve, reject) => {
+    const child = spawn(dockerPath, [...compose, 'up', '-d', '--no-build', 'napcat'], { cwd: root, env, stdio: 'inherit' });
+    child.once('error', reject); child.once('close', resolve);
+  });
+  if (napcatCode !== 0) throw new Error('NapCat 容器启动未完成。请修复上方错误后再次运行 npm run deploy。');
   const code = await new Promise((resolve, reject) => {
-    const child = spawn(dockerPath, [...compose, 'up', '-d', '--build'], { cwd: root, env, stdio: 'inherit' });
+    const child = spawn(dockerPath, [...compose, 'up', '-d', '--no-build', '--no-deps', '--force-recreate', 'qq-bot'], { cwd: root, env, stdio: 'inherit' });
     child.once('error', reject); child.once('close', resolve);
   });
   if (code !== 0) throw new Error('Docker 部署未完成。请修复上方构建/镜像拉取错误后再次运行 npm run deploy。');

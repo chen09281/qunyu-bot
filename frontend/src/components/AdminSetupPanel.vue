@@ -10,7 +10,8 @@ const c = inject(consoleKey);
       <img src="/favicon.svg" alt="" width="52" height="52"><span class="eyebrow">WELCOME TO QUNYU</span>
       <h1>创建你的<br>管理员账号。</h1>
       <p class="muted">首次使用，请设置后台登录账号和密码。完成后继续配置 API Key 和 QQ 连接。</p>
-      <label>登录账号<input id="setup-username" v-model="c.state.adminSetup.username" name="username" autocomplete="username" required minlength="3" maxlength="64" placeholder="设置登录账号" autofocus><small>3–64 个字符，支持文字、数字、下划线、点、@ 和短横线。</small></label>
+      <label>初始化码<input id="setup-code" v-model.trim="c.state.adminSetup.setupCode" name="setupCode" type="password" autocomplete="off" required minlength="64" maxlength="64"><small>从服务器私有数据目录中的 admin-setup-code.txt 复制。</small></label>
+      <label>登录账号<input id="setup-username" v-model="c.state.adminSetup.username" name="username" autocomplete="username" required minlength="3" maxlength="64" placeholder="设置登录账号"><small>3–64 个字符，支持文字、数字、下划线、点、@ 和短横线。</small></label>
       <label>登录密码<input id="setup-password" v-model="c.state.adminSetup.password" type="password" name="password" autocomplete="new-password" required minlength="8" maxlength="256" placeholder="至少 8 个字符"></label>
       <label>确认密码<input id="setup-confirm" v-model="c.state.adminSetup.confirmPassword" type="password" name="confirmPassword" autocomplete="new-password" required minlength="8" maxlength="256" placeholder="再次输入密码"></label>
       <p class="error-text" role="alert">{{ c.state.adminSetupError }}</p>

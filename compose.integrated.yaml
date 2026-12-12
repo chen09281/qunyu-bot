@@ -10,12 +10,39 @@ services:
   napcat:
     image: ${NAPCAT_IMAGE:-mlikiowa/napcat-docker:v4.18.42}
     hostname: qunyu-qq
+    mac_address: "${NAPCAT_MAC:-70:85:c2:4a:18:02}"
     restart: unless-stopped
     mem_limit: 900m
     pids_limit: 256
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        rm -f /app/.config/QQ/global/nt_data/mmkv/nt_mmkv_o3 /app/.config/QQ/global/nt_data/mmkv/nt_mmkv_o3.crc 2>/dev/null || true
+        if [ ! -f /app/napcat/napcat.mjs ] && [ -f /app/NapCat.Shell.zip ]; then
+          mkdir -p /app/napcat
+          unzip -qo /app/NapCat.Shell.zip -d /tmp/NapCat.Shell && rm -rf /tmp/NapCat.Shell/config && cp -rf /tmp/NapCat.Shell/* /app/napcat/ && rm -rf /tmp/NapCat.Shell
+        fi
+        if [ -f /app/napcat/napcat.mjs ] && ! grep -q 'QUNYU_CLEAN_EXIT_ON_RESTART' /app/napcat/napcat.mjs; then
+          sed -i 's/async function Lke(t, e) {/async function Lke(t, e) { \/* QUNYU_CLEAN_EXIT_ON_RESTART *\/ tj = !0; setTimeout(() => { try { Li?.kill("SIGKILL"); } catch {} process.exit(0); }, 300); return;/' /app/napcat/napcat.mjs || true
+        fi
+        if [ -f /app/napcat/napcat.mjs ] && ! grep -q 'QUNYU_MSF_CONNECTED_BEFORE_LISTENER' /app/napcat/napcat.mjs; then
+          sed -i 's@t\.addKernelLoginListener(Xu(c, e)), t\.connect(), await a;@(() => { /* QUNYU_MSF_CONNECTED_BEFORE_LISTENER */ let qn = !1; const q0 = c.onLoginConnected; c.onLoginConnected = () => { qn = !0; q0(); }; let qTicks = 0; const qt = setInterval(() => { if (qn || o.loginFlowInitialized || o.isLogined) { clearInterval(qt); return; } if (t.getMsfStatus() === 1) { if (++qTicks >= 2) { clearInterval(qt); e.logWarn("[Core] [Login] 检测到 MSF 在监听注册前已就绪，主动触发登录流程"); c.onLoginConnected(); } } else { qTicks = 0; } }, 400); qt.unref?.(); t.addKernelLoginListener(Xu(c, e)); t.connect(); })(), await a;@' /app/napcat/napcat.mjs || true
+        fi
+        exec /bin/bash /app/entrypoint.sh
+    sysctls:
+      net.ipv4.tcp_keepalive_time: 60
+      net.ipv4.tcp_keepalive_intvl: 10
+      net.ipv4.tcp_keepalive_probes: 6
     environment:
       NAPCAT_UID: ${BOT_UID:-1000}
       NAPCAT_GID: ${BOT_GID:-1000}
+      ACCOUNT: ${NAPCAT_ACCOUNT:-}
+      NAPCAT_ENABLE_VERBOSE_LOG: ${NAPCAT_VERBOSE_LOG:-0}
+      NAPCAT_DISABLE_BYPASS: ${NAPCAT_DISABLE_BYPASS:-0}
+      NAPCAT_PROXY_ADDRESS: ${NAPCAT_PROXY_HOST:-}
+      NAPCAT_PROXY_PORT: ${NAPCAT_PROXY_PORT:-}
+      NAPCAT_PROXY_CLOSE: ${NAPCAT_PROXY_CLOSE:-}
     ports:
       - "127.0.0.1:6099:6099"
       - "127.0.0.1:3000:3000"
@@ -23,6 +50,8 @@ services:
       - "${BOT_DATA_DIR:-./data}/napcat/config:/app/napcat/config"
       - "${BOT_DATA_DIR:-./data}/napcat/qq:/app/.config/QQ"
       - "${BOT_DATA_DIR:-./data}/napcat/plugins:/app/napcat/plugins"
+      - "${BOT_DATA_DIR:-./data}/napcat/machine-id:/etc/machine-id:ro"
+      - "${BOT_DATA_DIR:-./data}/napcat/machine-id:/var/lib/dbus/machine-id:ro"
       - "${BOT_DATA_DIR:-./data}/media:/app/qqbot-media:ro"
     shm_size: 512m
     ulimits:
@@ -49,6 +78,10 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
       GC_INTERVAL_MINUTES: ${GC_INTERVAL_MINUTES:-15}
+      RSSHUB_INTERNAL_URL: ${RSSHUB_INTERNAL_URL:-}
+      QQ_SMS_LOGIN_URL: ${QQ_SMS_LOGIN_URL:-}
+      QQ_SMS_LOGIN_TOKEN: ${QQ_SMS_LOGIN_TOKEN:-}
+      QQ_SMS_ONEBOT_URL: ${QQ_SMS_ONEBOT_URL:-}
     volumes:
       - "${BOT_DATA_DIR:-./data}:/app/data"
     init: true
@@ -56,6 +89,8 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    ulimits:
+      core: 0
     stop_grace_period: 10s
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:3080/health', {signal: AbortSignal.timeout(3000)}).then(async r => {const b = await r.json(); if (!r.ok || b.app !== 'qq-deepseek-bot' || !b.ok) process.exit(1)}).catch(() => process.exit(1))"]

@@ -7,20 +7,42 @@ import { creatorName, creatorMatches, preferredDouyin, prioritySourceHealthy } f
 import { gameInfo } from './games.mjs';
 import { internalRsshubBase } from './rsshub.mjs';
 import { readDouyinFeed } from './douyin-feed.mjs';
-import { subscriptionMessage } from './message.mjs';
+import { douyinChannelResult, douyinLoginHint, douyinNeedsAuth, douyinReadChannel } from './douyin-source.mjs';
+import { subscriptionContent, subscriptionMessage } from './message.mjs';
+import { onebotFailureInfo } from '../onebot-errors.mjs';
 import { staleSubscriptionReason } from './freshness.mjs';
 import { quarantineCorruptFile } from '../security.mjs';
 
 const defaults = () => ({ enabled: false, intervalMinutes: 10, rsshubUrl: 'https://rsshub.app' });
 const cancelled = () => Object.assign(new Error('订阅任务已取消'), { cancelled: true });
+function readFailureChannels(error, entry) {
+  if (entry.type === 'bilibili') return error?.channels || [];
+  if (entry.type !== 'douyin') return [];
+  if (Array.isArray(error?.channels)) return error.channels
+    .filter(channel => channel?.channel === 'douyin' && ['official', 'rsshub'].includes(channel.transport))
+    .map(channel => douyinReadChannel(channel.transport, channel));
+  return error?.code?.startsWith('DOUYIN_') ? [douyinReadChannel('official', error)] : [];
+}
 function readFailure(error, entry) {
   if (error.code === 'RSS_PARSER_MISSING') return parserSetupMessage;
-  if (entry.type === 'douyin' && error.code?.startsWith('DOUYIN_')) return error.code === 'DOUYIN_BROWSER_MISSING'
-    ? '抖音订阅浏览器不可用，请安装 Chromium 或检查 RSSHub 抖音路由'
-    : `${error.code === 'DOUYIN_TIMEOUT' ? '抖音主页读取超时' : error.code === 'DOUYIN_NETWORK' ? '抖音主页连接失败' : '抖音未返回该博主的有效作品'}；请在「链接解析 → 抖音登录」检查或更新登录态；若出现安全验证，请先在官方页面完成验证后重试`;
+  const channels = readFailureChannels(error, entry);
+  if (entry.type === 'douyin' && channels.length) return [...channels.map(douyinChannelResult), ...(channels.some(douyinNeedsAuth) ? [douyinLoginHint] : [])].join('；');
   const reason = error.code === 'ETIMEDOUT' ? '读取超时' : error.code === 'UPSTREAM_HTTP' && Number.isInteger(error.statusCode) ? `上游返回 HTTP ${error.statusCode}`
     : error.code === 'FEED_HTML' ? '上游返回网页或登录页，未返回 RSS' : error.code === 'FEED_FORMAT' ? 'RSS / Atom 格式无效' : '消息源读取失败';
   return `${reason}；${entry.type === 'game' ? '请检查官网连通性及 RSSHub 的 B 站动态路由' : '请检查网络及 RSSHub 对应路由，登录态需在自建实例中配置'}`;
+}
+function readSuccessTimes(previous, channels, readAt) {
+  const times = { ...previous };
+  if (readAt) for (const attempt of channels || []) {
+    if (!attempt.ok || !['rsshub', 'official'].includes(attempt.transport)) continue;
+    // An official read over the direct fallback does not prove the configured proxy recovered.
+    if (attempt.transport === 'official' && attempt.fallbackUsed) continue;
+    times[attempt.transport] = readAt;
+  }
+  return times;
+}
+function lastReadSuccessByTransport(entry) {
+  return entry.lastReadSuccessByTransport || readSuccessTimes({}, entry.lastChannels, entry.lastReadAt);
 }
 function object(value, keys) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !keys.includes(k))) throw new Error('订阅配置格式无效');
@@ -37,12 +59,32 @@ const matches = (item, entry) => {
 function appendWarning(entry, warning) {
   entry.lastWarning = [...new Set([...(entry.lastWarning || '').split('\n'), ...String(warning || '').split('\n')].filter(Boolean))].join('\n');
 }
+const textFallbackWarning = '部分订阅媒体传输失败，已降级为文字摘要和原文链接。';
+const failureKinds = new Set(['media_transfer', 'auth', 'timeout', 'unknown_result', 'unreachable', 'rejected', 'media_pending']);
+function deliveryFailuresFor(entry) {
+  return (Array.isArray(entry.deliveryFailures) ? entry.deliveryFailures : [])
+    .filter(f => /^\d{5,20}$/.test(f?.groupId) && entry.groups.includes(f.groupId))
+    .map(f => ({ groupId: f.groupId, kind: failureKinds.has(f.kind) ? f.kind : 'unknown_result', retcode: Number.isSafeInteger(f.retcode) ? f.retcode : null }));
+}
 
 export class SubscriptionService {
-  constructor(dataDir, store, { onebot, log = () => {}, fetchFeed = readFeed, prepareMessage = subscriptionMessage, preparePreview, downloadVideo, selfId, cookies, readDouyin = (source, options) => readDouyinFeed(source, { ...options, cookies }), readBilibili = null, onHealthChange = () => {}, onHealthReset = () => {}, now = Date.now, rsshubInternalUrl = process.env.RSSHUB_INTERNAL_URL } = {}) {
+  constructor(dataDir, store, { onebot, log = () => {}, fetchFeed = readFeed, prepareMessage = subscriptionMessage, preparePreview, downloadVideo, selfId, cookies, readDouyin = (source, options) => readDouyinFeed(source, { ...options, cookies, proxyUrl: store?.config?.linkDouyinProxyUrl || '' }), readDouyinDirect = null, readBilibili = null, onHealthChange = () => {}, onHealthReset = () => {}, onAuthFailure = () => {}, qqDeliveryState = () => 'ready', now = Date.now, rsshubInternalUrl = process.env.RSSHUB_INTERNAL_URL } = {}) {
     this.store = store; this.onebot = onebot; this.log = log; this.fetchFeed = fetchFeed; this.now = now;
-    this.prepareMessage = prepareMessage; this.preparePreview = preparePreview || prepareMessage; this.downloadVideo = downloadVideo; this.selfId = selfId; this.readDouyin = readDouyin; this.readBilibili = readBilibili;
-    this.onHealthChange = onHealthChange; this.onHealthReset = onHealthReset;
+    this.prepareMessage = prepareMessage; this.preparePreview = preparePreview || prepareMessage; this.downloadVideo = downloadVideo; this.selfId = selfId; this.readBilibili = readBilibili;
+    this.douyinDirectTail = Promise.resolve();
+    const queueDirect = (reader, source, options) => {
+      const task = this.douyinDirectTail.then(() => {
+        if (this.closed || options?.signal?.aborted) throw cancelled();
+        return reader(source, options);
+      });
+      this.douyinDirectTail = task.catch(() => {});
+      return task;
+    };
+    this.readDouyin = readDouyin && ((source, options) => this.store.config.linkDouyinProxyUrl
+      ? readDouyin(source, options) : queueDirect(readDouyin, source, options));
+    this.readDouyinDirect = readDouyinDirect ? (source, options) => queueDirect(readDouyinDirect, source, options) : null;
+    this.onHealthChange = onHealthChange; this.onHealthReset = onHealthReset; this.onAuthFailure = onAuthFailure; this.qqDeliveryState = qqDeliveryState;
+    this.lastVerificationAt = -Infinity;
     this.rsshubInternalUrl = internalRsshubBase(rsshubInternalUrl);
     this.activeReads = 0; this.readWaiters = []; this.diagnostics = new Map(); this.healthProbes = new Map();
     this.closed = false; this.busy = false; this.probeBusy = 0; this.revision = 0; this.controllers = new Set(); this.previews = 0;
@@ -98,9 +140,12 @@ export class SubscriptionService {
       include: entry.include, exclude: entry.exclude, createdAt: entry.createdAt, initializedAt: entry.initializedAt,
       checkedAt: entry.checkedAt, lastSuccessAt: entry.lastSuccessAt, lastError: entry.lastError, lastTitle: entry.lastTitle,
       lastWarning: entry.lastWarning || '',
+      deliveryFailures: deliveryFailuresFor(entry),
       skippedHistorical: entry.skippedHistorical || 0,
       lastReadAt: entry.lastReadAt || null, nextCheckAt: entry.nextCheckAt || null,
+      lastReadSuccessByTransport: { ...lastReadSuccessByTransport(entry) },
       failures: entry.failures || 0, lastFailureStage: entry.lastFailureStage || '', lastReadFailed: Boolean(entry.lastReadFailed),
+      dimensions: this.healthDimensions(entry), deliveryState: this.deliveryState(),
       lastFallbacks: [...(entry.lastFallbacks || [])], lastChannels: [...(entry.lastChannels || [])], probe: this.healthProbes.get(entry.id) || null,
       sent: entry.sent, pending: entry.pending.reduce((n, item) => n + item.groups.filter(g => !item.delivered.includes(g) && entry.groups.includes(g)).length, 0),
       unauthorizedGroups: entry.groups.filter(g => !groupRule(this.store.config, g).allowed),
@@ -147,7 +192,7 @@ export class SubscriptionService {
     this.mutate(() => {
       const entry = previous || { id: randomUUID(), createdAt: new Date(this.now()).toISOString(), sent: 0 };
       if (!previous || changedSource) Object.assign(entry, { seen: [], pending: [], initializedAt: null, checkedAt: null,
-        lastSuccessAt: null, lastReadAt: null, lastReadFailed: false, lastFailureStage: '', lastError: '', lastWarning: '', lastFallbacks: [], lastChannels: [], lastTitle: '', failures: 0, gameBaselines: [], bilibiliBaselines: [] });
+        lastSuccessAt: null, lastReadAt: null, lastReadSuccessByTransport: {}, lastReadFailed: false, lastFailureStage: '', lastError: '', lastWarning: '', lastDeliveryWarning: '', deliveryFailures: [], lastFallbacks: [], lastChannels: [], lastTitle: '', failures: 0, gameBaselines: [], bilibiliBaselines: [], healthDimensions: null, uncertainRetryAt: 0 });
       if (changedSource) this.onHealthReset(id);
       Object.assign(entry, value, { nextCheckAt: 0 });
       // A removed target must never receive queued items if it is later added again.
@@ -188,7 +233,8 @@ export class SubscriptionService {
     });
     else this.activeReads++;
     const metrics = this.diagnosticsFor(entry), started = Date.now(); metrics.reads++;
-    try { return await this.fetchFeed(entry, this.feedSettings(), { signal, readDouyin: this.readDouyin, readBilibili: this.readBilibili }); }
+    try { return await this.fetchFeed(entry, this.feedSettings(), { signal, readDouyin: this.readDouyin,
+      readDouyinDirect: this.store.config.linkDouyinProxyUrl ? this.readDouyinDirect : null, readBilibili: this.readBilibili }); }
     catch (error) { metrics.readFailures++; throw error; }
     finally { metrics.lastReadMs = Date.now() - started; this.activeReads--; this.readWaiters.shift()?.start(); }
   }
@@ -220,7 +266,7 @@ export class SubscriptionService {
     if (dropped) {
       entry.skippedHistorical = (entry.skippedHistorical || 0) + dropped;
       if (!entry.pending.length && ['sending', 'preparing'].includes(entry.lastFailureStage)) {
-        entry.lastError = ''; entry.lastFailureStage = ''; entry.failures = 0;
+        entry.lastError = ''; entry.lastFailureStage = ''; entry.failures = 0; entry.deliveryFailures = [];
       }
     }
     return dropped;
@@ -230,7 +276,13 @@ export class SubscriptionService {
     try {
       const feed = await this.readSource(entry, controller.signal);
       if (this.enabled(entry) && revision === this.revision && !controller.signal.aborted) {
-        this.mutate(() => { entry.lastTitle = feed.title || ''; entry.lastReadAt = new Date(this.now()).toISOString(); entry.lastReadFailed = false; entry.lastFailureStage = ''; this.pruneSuppressed(); });
+        this.mutate(() => {
+          const now = new Date(this.now()).toISOString();
+          entry.lastReadSuccessByTransport = readSuccessTimes(lastReadSuccessByTransport(entry), feed.channels, now);
+          entry.lastTitle = feed.title || ''; entry.lastReadAt = now;
+          entry.lastReadFailed = false; entry.lastFailureStage = '';
+          this.pruneSuppressed();
+        });
       }
     } catch { if (this.enabled(entry) && revision === this.revision && !controller.signal.aborted) this.mutate(() => { entry.lastReadFailed = true; entry.lastFailureStage = 'reading'; }); }
     finally { this.controllers.delete(controller); }
@@ -263,12 +315,32 @@ export class SubscriptionService {
       return result;
     } finally { this.controllers.delete(controller); this.previews--; }
   }
-  emitHealth(entry) {
+  emitHealth(entry, legacyStage = '') {
     const state = entry.lastError || entry.lastReadFailed ? 'error' : entry.lastWarning || entry.lastFallbacks?.length ? 'degraded' : 'ok';
     const snapshot = { id: entry.id, name: entry.name, type: entry.type, state, error: entry.lastError || '', warning: entry.lastWarning || '',
       stage: entry.lastFailureStage || '', failures: entry.failures || 0, checkedAt: entry.checkedAt || null, nextCheckAt: entry.nextCheckAt || null,
       lastReadAt: entry.lastReadAt || null, fallbacks: [...(entry.lastFallbacks || [])] };
+    snapshot.deliveryFailures = deliveryFailuresFor(entry);
+    snapshot.dimensions = this.healthDimensions(entry);
+    if (legacyStage && ['reading', 'preparing', 'sending'].includes(legacyStage)) snapshot.legacyStage = legacyStage;
+    if (entry.type === 'douyin') snapshot.readChannels = [...(entry.lastChannels || [])];
     Promise.resolve(this.onHealthChange(snapshot)).catch(() => {});
+  }
+  deliveryState(runState = null) {
+    if (this.state.awaitingQqLogin || runState?.qqOutage) return 'blocked';
+    const state = this.qqDeliveryState();
+    return ['ready', 'blocked', 'verify'].includes(state) ? state : 'ready';
+  }
+  healthDimensions(entry) {
+    const saved = entry.healthDimensions || {};
+    const reading = saved.reading || (entry.lastReadFailed ? { state: 'error', stage: 'reading', error: entry.lastFailureStage === 'reading' ? entry.lastError : '消息源读取失败' }
+      : entry.lastReadAt ? { state: entry.lastFallbacks?.length ? 'degraded' : 'ok', stage: 'reading' } : { state: 'unknown', stage: 'reading' });
+    const preparing = saved.preparing || (entry.lastFailureStage === 'preparing' ? { state: 'error', stage: 'preparing', error: entry.lastError }
+      : { state: 'unknown', stage: 'preparing' });
+    const sending = saved.sending || (entry.lastFailureStage === 'sending' ? { state: 'error', stage: 'sending', error: entry.lastError }
+      : { state: 'unknown', stage: 'sending' });
+    const delivery = this.deliveryState();
+    return { reading, preparing, sending: delivery === 'blocked' ? { ...sending, state: 'blocked', stage: 'sending' } : sending };
   }
   async probe(id) {
     const entry = this.get(id);
@@ -282,7 +354,8 @@ export class SubscriptionService {
         warnings: [...(feed.warnings || [])], channels: [...(feed.channels || [])], durationMs: Date.now() - started, error: '' };
     } catch (error) {
       if (controller.signal.aborted) throw error;
-      result = { ok: false, checkedAt: new Date(this.now()).toISOString(), title: '', itemCount: 0, warnings: [], channels: [], durationMs: Date.now() - started, error: readFailure(error, entry) };
+      result = { ok: false, checkedAt: new Date(this.now()).toISOString(), title: '', itemCount: 0, warnings: [],
+        channels: readFailureChannels(error, entry), durationMs: Date.now() - started, error: readFailure(error, entry) };
     } finally { this.controllers.delete(controller); this.probeBusy--; }
     this.healthProbes.set(id, result); return result;
   }
@@ -307,10 +380,14 @@ export class SubscriptionService {
         }
       }
       const ordered = [...this.state.entries].sort((a, b) => Number(b.type === 'douyin') - Number(a.type === 'douyin'));
-      const selectedEntries = ordered.filter(entry => !(id && entry.id !== id || !id && entry.nextCheckAt > this.now() || !this.enabled(entry))
+      const checkedAt = this.now(), blocked = this.deliveryState() === 'blocked';
+      const readDueWhileBlocked = entry => blocked && entry.pending.length > 0 && !entry.lastReadFailed
+        && entry.lastFailureStage === 'sending'
+        && (Date.parse(entry.lastReadAt) || 0) + this.state.settings.intervalMinutes * 60000 <= checkedAt;
+      const selectedEntries = ordered.filter(entry => !(id && entry.id !== id || !id && entry.nextCheckAt > checkedAt && !readDueWhileBlocked(entry) || !this.enabled(entry))
         && entry.groups.some(g => groupRule(this.store.config, g).allowed));
       const done = new Map(selectedEntries.map(entry => { let resolve; const promise = new Promise(r => { resolve = r; }); return [entry.id, { promise, resolve, finished: false }]; }));
-      const remaining = [...selectedEntries], failures = [];
+      const remaining = [...selectedEntries], failures = [], runState = { qqOutage: false, verificationAttempted: false, sendTail: Promise.resolve(), manual: Boolean(id) };
       const worker = async () => {
         while (remaining.length) {
           // Waiting for a matching creator must not consume a work slot. Pick
@@ -320,7 +397,7 @@ export class SubscriptionService {
           if (index < 0) { await Promise.race([...done.values()].filter(job => !job.finished).map(job => job.promise)); continue; }
           const [entry] = remaining.splice(index, 1);
           try {
-            if (revision === this.revision && this.enabled(entry)) await this.poll(entry, revision);
+            if (revision === this.revision && this.enabled(entry)) await this.poll(entry, revision, runState);
           } catch (error) { failures.push(error); }
           finally { const job = done.get(entry.id); job.finished = true; job.resolve(); }
         }
@@ -330,26 +407,54 @@ export class SubscriptionService {
     } finally { this.busy = false; }
     return this.status();
   }
-  async poll(entry, revision) {
+  async poll(entry, revision, runState = null) {
     const controller = new AbortController(); this.controllers.add(controller);
     const metrics = this.diagnosticsFor(entry); metrics.lastMediaPrepareMs = 0; metrics.lastQqUploadMs = 0;
     const allowed = () => this.enabled(entry) && revision === this.revision && !controller.signal.aborted;
     const ensure = () => { if (!allowed()) throw cancelled(); };
     let stage = 'reading';
+    const deliveryFailures = [];
+    const legacyStage = entry.healthDimensions ? '' : entry.lastFailureStage || '';
+    let deliveredNormally = false, deliveredAsText = false;
     try {
       let feed, readError;
       try { feed = await this.readSource(entry, controller.signal); }
-      catch (error) { readError = error; }
+      catch (error) {
+        readError = error;
+        if (entry.type === 'bilibili' && /登录|Cookie|-101|-352|login/i.test(`${error?.code || ''} ${error?.message || ''}`)) this.onAuthFailure('bilibili', error);
+      }
+      if (feed && entry.type === 'bilibili' && feed.channels?.some(ch => ch.channel === 'dynamic' && ch.ok === false)) {
+        if (feed.warnings?.some(w => /官方接口|扫码/.test(w))) this.onAuthFailure('bilibili', new Error(feed.warnings.join('; ')));
+      }
       ensure();
-      const now = new Date(this.now()).toISOString();
+      const readChannels = feed?.channels || readFailureChannels(readError, entry);
+      if (entry.type === 'douyin' && readChannels.some(douyinNeedsAuth)) this.onAuthFailure('douyin');
+      const nowMs = this.now(), now = new Date(nowMs).toISOString();
       this.mutate(() => {
         entry.checkedAt = now; entry.lastReadFailed = Boolean(readError);
+        if (!entry.uncertainRetryAt && entry.lastFailureStage === 'sending'
+          && deliveryFailuresFor(entry).some(failure => ['timeout', 'unknown_result'].includes(failure.kind))) {
+          entry.uncertainRetryAt = entry.nextCheckAt || 0;
+        }
+        entry.healthDimensions ??= {};
+        entry.healthDimensions.reading = readError
+          ? { state: 'error', stage: 'reading', error: readFailure(readError, entry), readChannels: [...readChannels], fallbacks: [], checkedAt: now }
+          : { state: feed?.fallbacks?.length || feed?.warnings?.length ? 'degraded' : 'ok', stage: 'reading',
+            warning: (feed?.warnings || []).join('\n'), readChannels: [...readChannels], fallbacks: [...(feed?.fallbacks || [])], checkedAt: now };
+        entry.lastReadSuccessByTransport = readSuccessTimes(lastReadSuccessByTransport(entry), readChannels, feed ? now : null);
         if (feed) { entry.lastReadAt = now; entry.lastFailureStage = ''; entry.lastTitle = feed.title || ''; }
         else entry.lastFailureStage = 'reading';
+        entry.lastWarning = [...(feed?.warnings || []), entry.lastDeliveryWarning].filter(Boolean).join('\n');
+        entry.lastFallbacks = [...(feed?.fallbacks || [])];
+        entry.lastChannels = [...readChannels];
         this.pruneSuppressed();
         this.pruneHistorical(entry);
-        for (const item of entry.pending) item.groups = item.groups.filter(g => entry.groups.includes(g) && groupRule(this.store.config, g).allowed);
-        entry.pending = entry.pending.filter(item => item.groups.some(g => !item.delivered.includes(g)));
+        for (const item of entry.pending) {
+          item.queuedAt ??= nowMs;
+          item.groups = item.groups.filter(g => entry.groups.includes(g) && groupRule(this.store.config, g).allowed);
+        }
+        entry.pending = entry.pending.filter(item => item.groups.some(g => !item.delivered.includes(g))
+          && !(!['bilibili', 'douyin'].includes(entry.type) && Number.isFinite(item.queuedAt) && nowMs - item.queuedAt > 7 * 86400000));
         // Delivery does not depend on a fresh source response: a temporary RSSHub
         // outage must not strand updates already persisted in the outbox.
         if (!feed) return;
@@ -363,9 +468,22 @@ export class SubscriptionService {
         // channel is marked initialized, and replay them on the next check.
         if (entry.type === 'game') for (const item of feed.items) if (!baselines.has(item.channel)) seen.add(item.id);
         if (entry.type === 'bilibili') for (const item of feed.items) if (item.channel && !biliBaselines.has(item.channel)) seen.add(item.id);
+        // Some RSS feeds omit dates. On the first successful snapshot of each
+        // channel after login, remember its undated items before bounding the queue.
+        if (entry.loginBaselineChannels) {
+          const channels = new Set(entry.loginBaselineChannels);
+          for (const item of feed.items) {
+            if (!channels.has(item.channel || 'feed') && !Number.isFinite(Date.parse(item.publishedAt))) seen.add(item.id);
+          }
+          for (const channel of feed.successfulSources || ['feed']) channels.add(channel);
+          if (entry.type !== 'game' || (channels.has('official') && channels.has('bilibili'))) delete entry.loginBaselineChannels;
+          else entry.loginBaselineChannels = [...channels];
+        }
         if (entry.initializedAt) {
           for (const item of [...feed.items].reverse()) {
             if (seen.has(item.id)) continue;
+            if (entry.type === 'douyin' && seen.has(item.legacyId)) { seen.add(item.id); continue; }
+            if (this.state.qqLoginAt != null && Date.parse(item.publishedAt) <= this.state.qqLoginAt) { seen.add(item.id); continue; }
             const stale = staleSubscriptionReason(entry, item, this.now());
             if (stale) {
               // Retry invalid/missing dates on later reads in case the source
@@ -377,29 +495,77 @@ export class SubscriptionService {
             const groups = entry.groups.filter(g => groupRule(this.store.config, g).allowed && !this.suppressed(entry, g, item));
             if (!groups.length) { seen.add(item.id); continue; }
             if (entry.pending.length >= 100) break;
-            entry.pending.push({ ...item, groups: [...groups], delivered: [] });
+            entry.pending.push({ ...item, groups: [...groups], delivered: [], queuedAt: nowMs });
             seen.add(item.id);
           }
         } else { entry.initializedAt = now; for (const item of [...feed.items].reverse()) seen.add(item.id); }
         if (entry.type === 'game') entry.gameBaselines = [...new Set([...baselines, ...(feed.successfulSources || [])])];
         if (entry.type === 'bilibili') entry.bilibiliBaselines = [...new Set([...biliBaselines, ...(feed.successfulSources || [])])];
-        entry.lastWarning = (feed.warnings || []).join('\n');
-        entry.lastFallbacks = [...(feed.fallbacks || [])];
-        entry.lastChannels = [...(feed.channels || [])];
         entry.seen = [...seen].slice(-2000);
       });
-      stage = 'sending'; let deliveryFailed = false, mediaPending = false, qqFailed = false;
+      stage = 'sending'; let deliveryFailed = false, mediaPending = false, qqFailed = false, deliveryHeld = false;
+      const canSend = (item, group, key) => {
+        if (runState?.verificationAttempted) { deliveryHeld = true; return false; }
+        const state = this.deliveryState(runState);
+        if (state === 'blocked') { deliveryHeld = true; return false; }
+        // A result that may already have reached QQ cannot safely be used as
+        // a recovery probe. Legacy failure records cover pre-upgrade outboxes.
+        const uncertain = item.uncertainParts?.[group]?.includes(key)
+          || deliveryFailuresFor(entry).some(f => f.groupId === group && ['timeout', 'unknown_result'].includes(f.kind));
+        if (state === 'ready') {
+          if (uncertain && !runState?.manual && entry.uncertainRetryAt > this.now()) { deliveryHeld = true; return false; }
+          return true;
+        }
+        if (uncertain || runState?.verificationAttempted || this.lastVerificationAt && this.now() - this.lastVerificationAt < 60000) { deliveryHeld = true; return false; }
+        if (runState) runState.verificationAttempted = true;
+        this.lastVerificationAt = this.now();
+        return true;
+      };
+      const acquireSend = async (item, group, key) => {
+        if (!runState) return canSend(item, group, key) ? () => {} : null;
+        const previous = runState.sendTail;
+        let unlock;
+        runState.sendTail = new Promise(resolve => { unlock = resolve; });
+        await previous;
+        try {
+          ensure();
+          if (!canSend(item, group, key)) { unlock(); return null; }
+          let released = false;
+          return () => { if (!released) { released = true; unlock(); } };
+        } catch (error) { unlock(); throw error; }
+      };
+      const recordFailure = (item, group, key, failure, error) => {
+        const sessionInvalid = error?.qqAuthInvalid === true || error?.qqSessionReason === 'auth'
+          || error?.qqSessionInvalid === true && !error?.qqSessionReason;
+        if (!sessionInvalid && ['timeout', 'unknown_result'].includes(failure.kind)) this.mutate(() => {
+          item.uncertainParts ??= {}; item.uncertainParts[group] ??= [];
+          if (!item.uncertainParts[group].includes(key)) item.uncertainParts[group].push(key);
+        });
+        if (sessionInvalid || this.qqDeliveryState() === 'blocked') {
+          if (runState) runState.qqOutage = true;
+          deliveryHeld = true;
+        }
+      };
+      const recordSuccess = (item, group, key) => {
+        if (entry.deliveryFailures?.some(f => f.groupId === group)) entry.deliveryFailures = entry.deliveryFailures.filter(f => f.groupId !== group);
+        if (item.uncertainParts?.[group]?.includes(key)) this.mutate(() => {
+          item.uncertainParts[group] = item.uncertainParts[group].filter(part => part !== key);
+        });
+      };
       // Persist the outbox before calling QQ; successful targets are recorded individually.
       for (const item of entry.pending.slice(0, 3)) {
+        if (this.deliveryState(runState) === 'blocked' || runState?.verificationAttempted) { deliveryHeld = true; break; }
         const targets = item.groups.filter(group => !item.delivered.includes(group) && entry.groups.includes(group) && groupRule(this.store.config, group).allowed
           && !this.suppressed(entry, group, item));
         if (!targets.length) continue;
         const prepareStarted = Date.now(); metrics.mediaPreparations++; stage = 'preparing';
         let prepared;
-        try { prepared = await this.prepareMessage(entry, item, { signal: controller.signal, downloadVideo: this.downloadVideo, selfId: this.selfId, pendingGroups: targets }); }
-        catch (error) { metrics.mediaFailures++; throw error; }
+        const mediaTargets = targets.filter(group => !item.textFallbackGroups?.includes(group));
+        try { prepared = mediaTargets.length ? await this.prepareMessage(entry, item, { signal: controller.signal, downloadVideo: this.downloadVideo, selfId: this.selfId, pendingGroups: mediaTargets }) : { parts: [] }; }
+        catch (error) { metrics.mediaFailures++; this.mutate(() => { entry.healthDimensions ??= {}; entry.healthDimensions.preparing = { state: 'error', stage: 'preparing', error: '媒体准备失败', checkedAt: now }; }); throw error; }
         finally { metrics.lastMediaPrepareMs += Date.now() - prepareStarted; }
         stage = 'sending';
+        entry.healthDimensions ??= {}; entry.healthDimensions.preparing = { state: prepared.warning ? 'degraded' : 'ok', stage: 'preparing', checkedAt: now };
         const unavailable = prepared.parts?.filter(part => part.unavailable) || [];
         const recovered = prepared.parts?.filter(part => !part.unavailable && (part.message?.length || part.messages?.length) && item.imageFailures?.[part.key] > 0) || [];
         const cardFallback = prepared.cardFallback === true;
@@ -420,37 +586,90 @@ export class SubscriptionService {
             ensure();
             if (item.delivered.includes(group) || !entry.groups.includes(group) || !groupRule(this.store.config, group).allowed
               || this.suppressed(entry, group, item)) continue;
-            let complete = true;
+            let complete = true, groupMediaPending = false, groupFailure = null, groupSessionInvalid = false;
+            const sendTextFallback = async () => {
+              ensure();
+              if (!entry.groups.includes(group) || !groupRule(this.store.config, group).allowed || this.suppressed(entry, group, item)) return false;
+              const release = await acquireSend(item, group, 'text_fallback');
+              if (!release) return false;
+              const mainSent = item.sentParts?.[group]?.includes('main');
+              const text = mainSent ? `媒体暂时无法发送，请通过原文链接查看：\n${item.link}` : subscriptionContent(entry, item).content;
+              const started = Date.now(); metrics.qqUploads++;
+              try { await this.onebot('send_group_msg', { group_id: group, message: [{ type: 'text', data: { text } }] }, undefined, 120); }
+              catch (error) { metrics.qqUploadFailures++; groupFailure = onebotFailureInfo(error); recordFailure(item, group, 'text_fallback', groupFailure, error); groupSessionInvalid = Boolean(error?.qqSessionInvalid || groupFailure.kind === 'auth'); ensure(); return false; }
+              finally { release(); metrics.lastQqUploadMs += Date.now() - started; }
+              recordSuccess(item, group, 'text_fallback');
+              if (this.state.entries.includes(entry) && entry.pending.includes(item)) this.mutate(() => {
+                item.sentParts ??= {}; item.sentParts[group] ??= [];
+                if (!item.sentParts[group].includes('text_fallback')) item.sentParts[group].push('text_fallback');
+                if (!item.delivered.includes(group)) { item.delivered.push(group); entry.sent++; }
+                entry.lastDeliveryWarning = textFallbackWarning; entry.lastDeliveryWarningAt = this.now(); appendWarning(entry, textFallbackWarning);
+              });
+              deliveredAsText = true;
+              return true;
+            };
             const parts = prepared.parts || [{ key: 'main', message: prepared.message }];
-            for (const [partIndex, part] of parts.entries()) {
+            if (item.textFallbackGroups?.includes(group)) complete = await sendTextFallback();
+            else for (const [partIndex, part] of parts.entries()) {
               ensure();
               if (!entry.groups.includes(group) || !groupRule(this.store.config, group).allowed || this.suppressed(entry, group, item)) { complete = false; break; }
               if (item.sentParts?.[group]?.includes(part.key)) continue;
               if (part.unavailable && item.imageFailures[part.key] < 3) {
-                complete = false; deliveryFailed = true; mediaPending = true; continue;
+                complete = false; groupMediaPending = true; continue;
               }
               if (part.unavailable) this.mutate(() => { appendWarning(entry, '部分媒体连续读取失败，已跳过失效内容；请通过原文链接查看。'); });
               const legacyMessages = part.key === 'images' && Array.isArray(part.imageKeys)
                 ? (part.messages || []).filter((_, index) => !item.sentParts?.[group]?.includes(part.imageKeys[index])) : null;
               const hasContent = legacyMessages ? legacyMessages.length : part.message || part.messages?.length;
               if (hasContent) {
+                const release = await acquireSend(item, group, part.key);
+                if (!release) { complete = false; break; }
                 const uploadStarted = Date.now(); metrics.qqUploads++;
+                let uploadMeasured = false;
                 try {
                   const action = legacyMessages?.length === 1 ? 'send_group_msg' : part.action || 'send_group_msg';
                   const params = action === 'send_group_forward_msg' ? { group_id: group, messages: legacyMessages || part.messages }
                     : { group_id: group, message: legacyMessages?.length === 1 ? legacyMessages[0].data.content : part.message };
                   await this.onebot(action, params, undefined, 120);
-                } catch (error) { metrics.qqUploadFailures++; qqFailed = true; uploadFailed = true; ensure(); deliveryFailed = true; complete = false; break; }
-                finally { metrics.lastQqUploadMs += Date.now() - uploadStarted; }
+                } catch (error) {
+                  metrics.lastQqUploadMs += Date.now() - uploadStarted; uploadMeasured = true;
+                  metrics.qqUploadFailures++; uploadFailed = true; ensure();
+                  groupFailure = onebotFailureInfo(error);
+                  recordFailure(item, group, part.key, groupFailure, error);
+                  if (error?.qqSessionInvalid || groupFailure.kind === 'auth') groupSessionInvalid = true;
+                  release();
+                  const messages = legacyMessages || part.messages;
+                  const hasMedia = part.message?.some(segment => ['image', 'video', 'record'].includes(segment.type))
+                    || messages?.some(node => node.data?.content?.some(segment => ['image', 'video', 'record'].includes(segment.type)));
+                  if (groupFailure.kind === 'media_transfer' && hasMedia) {
+                    complete = await sendTextFallback();
+                    if (complete || (groupFailure && !groupSessionInvalid)) {
+                      this.mutate(() => { item.textFallbackGroups ??= []; if (!item.textFallbackGroups.includes(group)) item.textFallbackGroups.push(group); });
+                    }
+                    if (complete) { groupFailure = null; groupMediaPending = false; }
+                  } else complete = false;
+                  break;
+                }
+                finally { release(); if (!uploadMeasured) metrics.lastQqUploadMs += Date.now() - uploadStarted; }
               }
+              recordSuccess(item, group, part.key);
               if (this.state.entries.includes(entry) && entry.pending.includes(item)) this.mutate(() => {
                 item.sentParts ??= {}; item.sentParts[group] ??= []; item.sentParts[group].push(part.key);
                 if (complete && partIndex === parts.length - 1) { item.delivered.push(group); entry.sent++; }
               });
             }
-            if (!complete) continue;
+            if (!complete) {
+              if (!groupFailure && !groupMediaPending && deliveryHeld) continue;
+              deliveryFailed = true;
+              if (groupMediaPending) { mediaPending = true; deliveryFailures.push({ groupId: group, kind: 'media_pending', retcode: null }); }
+              if (groupFailure) { qqFailed = true; deliveryFailures.push({ groupId: group, ...groupFailure }); }
+              continue;
+            }
+            if (!item.textFallbackGroups?.includes(group)) deliveredNormally = true;
             if (!item.delivered.includes(group) && this.state.entries.includes(entry) && entry.pending.includes(item)) this.mutate(() => { item.delivered.push(group); entry.sent++; });
             this.log('success', '订阅更新已推送', { source: 'subscription', group, subscriptionId: entry.id, subscriptionName: entry.name });
+            entry.healthDimensions.sending = { state: deliveredAsText ? 'degraded' : 'ok', stage: 'sending',
+              warning: deliveredAsText ? textFallbackWarning : '', checkedAt: now };
             ensure();
           }
         } finally {
@@ -461,35 +680,122 @@ export class SubscriptionService {
         }
       }
       ensure();
-      if (deliveryFailed) throw Object.assign(new Error('Subscription delivery incomplete'), { code: mediaPending && qqFailed ? 'SUBSCRIPTION_MIXED_DELIVERY' : mediaPending ? 'SUBSCRIPTION_MEDIA_PENDING' : 'QQ_DELIVERY' });
+      if (mediaPending) this.mutate(() => {
+        entry.healthDimensions.preparing = { state: 'error', stage: 'preparing', error: '部分媒体下载未完成',
+          deliveryFailures: deliveryFailures.filter(failure => failure.kind === 'media_pending'), checkedAt: now };
+      });
+      if (deliveryHeld) this.mutate(() => {
+        entry.healthDimensions ??= {};
+        entry.healthDimensions.sending = { state: 'blocked', stage: 'sending', checkedAt: now };
+        if (deliveryFailures.length) entry.deliveryFailures = deliveryFailures;
+      });
+      if (deliveryFailed && !runState?.qqOutage) {
+        if (mediaPending && !qqFailed) stage = 'preparing';
+        throw Object.assign(new Error('Subscription delivery incomplete'), { code: mediaPending && qqFailed ? 'SUBSCRIPTION_MIXED_DELIVERY' : mediaPending ? 'SUBSCRIPTION_MEDIA_PENDING' : 'QQ_DELIVERY' });
+      }
       if (readError) { stage = 'reading'; throw readError; }
       ensure(); this.mutate(() => {
         entry.pending = entry.pending.filter(item => item.groups.some(g => !item.delivered.includes(g)));
-        entry.lastSuccessAt = now; entry.lastError = ''; entry.lastFailureStage = ''; entry.failures = 0;
+        if (!deliveryHeld) entry.lastSuccessAt = now;
+        entry.lastError = ''; entry.lastFailureStage = ''; entry.failures = 0;
+        if (!deliveryHeld) entry.deliveryFailures = [];
+        const staleFallback = Boolean(entry.lastDeliveryWarning && !entry.pending.length && entry.lastDeliveryWarningAt && this.now() - entry.lastDeliveryWarningAt >= 24 * 3600000);
+        if ((deliveredNormally || staleFallback) && !deliveredAsText) {
+          entry.lastDeliveryWarning = ''; entry.lastDeliveryWarningAt = null;
+          entry.lastWarning = (entry.lastWarning || '').split('\n').filter(warning => warning !== textFallbackWarning).join('\n');
+        }
         entry.nextCheckAt = this.now() + this.state.settings.intervalMinutes * 60000;
+        if (!deliveryHeld && !entry.pending.length && !entry.healthDimensions?.sending?.state?.match(/^(error|blocked)$/)) {
+          entry.healthDimensions.sending = { state: entry.lastDeliveryWarning ? 'degraded' : 'ok', stage: 'sending',
+            warning: entry.lastDeliveryWarning || '', checkedAt: now };
+        }
+        if (!entry.pending.length && ['ok', 'degraded'].includes(entry.healthDimensions.preparing?.state)) {
+          entry.healthDimensions.preparing.checkedAt = now;
+        }
       });
-      this.emitHealth(entry);
+      this.emitHealth(entry, legacyStage);
     } catch (error) {
       if (error.cancelled || controller.signal.aborted || revision !== this.revision) return;
       entry = this.state.entries.find(candidate => candidate.id === entry.id);
       if (!entry || !this.enabled(entry)) return;
       // Never persist raw responses, feed credentials or upstream error bodies.
-      const message = stage === 'preparing' ? '媒体准备失败，待推送项保留，下次检查重试'
+      const message = error.code === 'SUBSCRIPTION_MEDIA_PENDING' ? '部分媒体下载未完成，未确认的内容保留，下次检查重试；已发送内容不会重复'
+        : stage === 'preparing' ? '媒体准备失败，待推送项保留，下次检查重试'
         : stage === 'sending' ? error.code === 'SUBSCRIPTION_MIXED_DELIVERY' ? '部分媒体下载未完成，且部分 QQ 推送失败或未确认；待推送项保留，下次检查重试'
           : error.code === 'SUBSCRIPTION_MEDIA_PENDING' ? '部分媒体下载未完成，未确认的内容保留，下次检查重试；已发送内容不会重复' : 'QQ 推送失败或未确认，待推送项保留，下次检查重试' : readFailure(error, entry);
       this.mutate(() => {
         entry.pending = entry.pending.filter(item => item.groups.some(g => !item.delivered.includes(g)));
         entry.checkedAt = new Date(this.now()).toISOString(); entry.lastError = message; entry.lastFailureStage = stage; entry.failures++;
+        entry.deliveryFailures = deliveryFailures;
+        entry.healthDimensions ??= {};
+        entry.healthDimensions[stage] = { ...entry.healthDimensions[stage], state: 'error', stage, error: message, checkedAt: entry.checkedAt,
+          ...(stage === 'sending' ? { deliveryFailures: deliveryFailures.filter(failure => failure.kind !== 'media_pending') } : {}) };
         entry.nextCheckAt = this.now() + Math.min(360, this.state.settings.intervalMinutes * 2 ** Math.min(entry.failures - 1, 5)) * 60000;
+        if (stage === 'sending' && deliveryFailures.some(failure => ['timeout', 'unknown_result'].includes(failure.kind))) {
+          entry.uncertainRetryAt = Math.max(entry.uncertainRetryAt || 0, entry.nextCheckAt);
+        }
       });
-      this.log('warn', message, { source: 'subscription', subscriptionId: entry.id, subscriptionName: entry.name });
-      this.emitHealth(entry);
+      const readChannels = entry.lastReadFailed ? entry.lastChannels : undefined;
+      this.log('warn', message, { source: 'subscription', subscriptionId: entry.id, subscriptionName: entry.name,
+        ...(readChannels?.length ? { readChannels } : {}) });
+      this.emitHealth(entry, legacyStage);
     } finally { this.controllers.delete(controller); }
   }
   start() {
     if (this.timer || this.closed) return;
     const tick = () => { if (!this.busy && this.store.config.enabled && this.state.settings.enabled) void this.check().catch(() => this.log('error', '订阅任务保存失败，请检查数据目录')); };
     this.timer = setInterval(tick, 30000); this.timer.unref(); tick();
+  }
+  noteQqOffline() {
+    if (this.state.awaitingQqLogin) return;
+    this.cancel();
+    this.mutate(() => { this.state.awaitingQqLogin = true; });
+  }
+  resumeAfterQqLogin() {
+    if (!this.state.awaitingQqLogin) return;
+    this.cancel();
+    this.mutate(() => {
+      this.state.awaitingQqLogin = false;
+      this.state.qqLoginAt = this.now();
+      for (const entry of this.state.entries) {
+        entry.seen = [...new Set([...entry.seen, ...entry.pending.map(item => item.id)])].slice(-2000);
+        entry.skippedHistorical = (entry.skippedHistorical || 0) + entry.pending.length;
+        entry.pending = [];
+        if (['rss', 'github', 'game'].includes(entry.type)) entry.loginBaselineChannels = [];
+        entry.deliveryFailures = [];
+        entry.uncertainRetryAt = 0;
+        if (!entry.lastReadFailed) {
+          entry.failures = 0; entry.lastFailureStage = ''; entry.lastError = '';
+          entry.nextCheckAt = 0;
+        }
+        if (entry.healthDimensions) {
+          delete entry.healthDimensions.sending;
+          delete entry.healthDimensions.preparing;
+        }
+      }
+    });
+  }
+  resetSendingBackoff() {
+    return this.resetBackoff(entry => entry.pending.length > 0 && !entry.lastReadFailed
+      && (entry.healthDimensions?.sending?.state === 'blocked' || entry.lastFailureStage === 'sending')
+      && !deliveryFailuresFor(entry).some(f => ['timeout', 'unknown_result'].includes(f.kind))
+      && !entry.pending.some(item => item.groups.some(group => !item.delivered.includes(group) && item.uncertainParts?.[group]?.length)));
+  }
+  resetSourceBackoff(type) {
+    return this.resetBackoff(entry => entry.type === type && (entry.failures > 0 || entry.nextCheckAt > this.now()));
+  }
+  resetBackoff(predicate) {
+    const now = this.now();
+    let changed = false;
+    this.mutate(() => {
+      for (const entry of this.state.entries) {
+        if (predicate(entry)) {
+          entry.nextCheckAt = Math.min(entry.nextCheckAt || 0, now);
+          changed = true;
+        }
+      }
+    });
+    return changed;
   }
   cancel() { this.revision++; for (const controller of this.controllers) controller.abort(); }
   close() { if (this.closed) return; this.closed = true; clearInterval(this.timer); this.cancel(); }

@@ -1,20 +1,26 @@
 import { modelConfig } from '../model-provider.mjs';
+import { formatBeijingIso } from './store.mjs';
 import {
   MEAL_LABELS,
   beijingDateParts,
   buildMealPlan,
   computeDailyTargets,
   fallbackEstimateMealText,
+  formatMealTypeLabel,
   formatPlanText,
   inferCurrentMealSlot,
   mealSourceLabel,
   normalizeDislikes,
   normalizeMealRatios,
-  parseMealType,
+  normalizeMealTag,
   parseProfileArgs
 } from './nutrition.mjs';
 import { buildMealPlanCardHtml } from './card.mjs';
 import { HealthPlannerHelpImage } from './help-image.mjs';
+import { onebotFailureInfo } from '../onebot-errors.mjs';
+import { buildWatchDailyReport, buildWatchAdvicePrompt, normalizeWatchAdvice, fallbackWatchAdvice } from './watch-report.mjs';
+import { buildWatchReportCardHtml } from './watch-report-card.mjs';
+import { priorDay } from './watch-day.mjs';
 
 const groupAllowed = (config, group) => (Array.isArray(config.allowedGroups) ? config.allowedGroups : [])
   .some(item => String(typeof item === 'string' ? item : item?.id) === String(group));
@@ -109,8 +115,11 @@ export class HealthPlannerService {
     this.helpImage = new HealthPlannerHelpImage(cardRenderer);
     this.controllers = new Set();
     this.timer = null;
-    this.scheduled = false;
+    this.mealsRunning = false;
+    this.watchJob = null;
     this.closed = false;
+    this.watchRetries = new Map();
+    this.manualWatchReports = new Set();
   }
 
   get settings() {
@@ -137,7 +146,12 @@ export class HealthPlannerService {
     try {
       const member = await this.onebot('get_group_member_info', { group_id: groupId, user_id: userId, no_cache: true });
       return String(member?.user_id) === String(userId) && String(member?.group_id) === String(groupId);
-    } catch {
+    } catch (error) {
+      const now = this.now();
+      if (!this.lastReachWarnAt || now - this.lastReachWarnAt > 300_000) {
+        this.lastReachWarnAt = now;
+        this.log('warn', `检查群 ${groupId} 成员 ${userId} 可达性失败：${error.message}`, { source: 'health_planner' });
+      }
       return false;
     }
   }
@@ -189,17 +203,18 @@ export class HealthPlannerService {
   }
 
   async renderPlanCardBuffer({ user, plan, appleDay, singleMealType = '', aiTip = '' }) {
-    if (!this.settings.renderCard || !this.cardRenderer?.available) return null;
+    if (!this.settings.renderCard) return null;
+    return this.renderCard(() => buildMealPlanCardHtml({
+      userName: user.userName || `QQ ${user.userId}`, plan, appleDay, singleMealType, aiTip
+    }));
+  }
+
+  async renderCard(buildHtml) {
+    if (!this.cardRenderer?.available || this.closed) return null;
     const controller = new AbortController();
     this.controllers.add(controller);
     try {
-      const { html, width, height } = buildMealPlanCardHtml({
-        userName: user.userName || `QQ ${user.userId}`,
-        plan,
-        appleDay,
-        singleMealType,
-        aiTip
-      });
+      const { html, width, height } = buildHtml();
       return await this.cardRenderer.renderHtmlToPng({
         html,
         width,
@@ -237,19 +252,13 @@ export class HealthPlannerService {
     if (!user?.profile) throw new Error('请先发送「/健康 录入 ...」完成基础档案录入');
     const clean = String(text || '').trim();
     const dislikes = !clean || ['无', '清空', '没有', 'none'].includes(clean.toLowerCase()) ? [] : normalizeDislikes(clean);
-    user.profile = { ...user.profile, dislikes };
-    user.updatedAt = this.now();
-    this.plannerStore.save();
-    return user;
+    return this.plannerStore.upsertProfile(userId, {}, { ...user.profile, dislikes });
   }
 
   updateUserStyle(userId, dietStyle) {
     const user = this.plannerStore.getUser(userId);
     if (!user?.profile) throw new Error('请先发送「/健康 录入 ...」完成基础档案录入');
-    user.profile = { ...user.profile, dietStyle };
-    user.updatedAt = this.now();
-    this.plannerStore.save();
-    return user;
+    return this.plannerStore.upsertProfile(userId, {}, { ...user.profile, dietStyle });
   }
 
   updateUserRatios(userId, nums) {
@@ -257,17 +266,16 @@ export class HealthPlannerService {
     if (!user?.profile) throw new Error('请先发送「/健康 录入 ...」完成基础档案录入');
     if (nums.length !== 3) throw new Error('格式：/健康 比例 <早> <中> <晚>，例如 /健康 比例 30 40 30');
     const mealRatios = normalizeMealRatios({ breakfast: nums[0], lunch: nums[1], dinner: nums[2] });
-    user.profile = { ...user.profile, mealRatios };
-    user.updatedAt = this.now();
-    this.plannerStore.save();
-    return user;
+    return this.plannerStore.upsertProfile(userId, {}, { ...user.profile, mealRatios });
   }
 
   async estimateAndLogMeal({ event = null, userId, mealTypeHint = '', textDescription = '', imageUrls = [], inlineImages = [] }) {
     const user = this.plannerStore.getUser(userId);
     if (!user?.profile) throw new Error('请先发送「/健康 录入 男/女 年龄 身高 体重 [减脂/维持/增肌]」录入档案后再记餐');
-    const { day, hour } = beijingDateParts(this.now());
-    const fallbackSlot = parseMealType(mealTypeHint) || inferCurrentMealSlot(hour);
+    const { day, hour, minute } = beijingDateParts(this.now());
+    const explicitTag = normalizeMealTag(mealTypeHint);
+    const resolvedSlot = explicitTag || inferCurrentMealSlot(hour, minute);
+    const resolvedSlotLabel = formatMealTypeLabel(resolvedSlot);
 
     let parsed = null;
     let source = 'text';
@@ -289,7 +297,7 @@ export class HealthPlannerService {
         prompt: [
           '请识别图中的食物，结合常见份量估算整餐总热量（kcal）以及蛋白质、碳水化合物、脂肪（g）。',
           textDescription ? `用户补充描述：「${textDescription}」。` : '',
-          `餐次倾向：${MEAL_LABELS[fallbackSlot]}。`,
+          `餐次倾向：${resolvedSlotLabel}。`,
           '只返回严格的 JSON 对象，不要附加解释，格式：',
           '{"mealType":"breakfast|lunch|dinner","summary":"简短菜品名称与份量","calories":620,"proteinG":34.5,"carbsG":72,"fatG":18,"items":[{"name":"菜名","grams":180,"calories":300,"proteinG":25}]}'
         ].filter(Boolean).join('\n')
@@ -300,7 +308,7 @@ export class HealthPlannerService {
       }
       source = 'vision';
       parsed = {
-        mealType: parseMealType(mealTypeHint) || parseMealType(obj.mealType) || fallbackSlot,
+        mealType: resolvedSlot,
         summary: String(obj.summary || textDescription || '拍照识别餐食').slice(0, 120),
         calories: Math.round(Number(obj.calories)),
         proteinG: Math.round(Number(obj.proteinG || 0) * 10) / 10,
@@ -322,14 +330,14 @@ export class HealthPlannerService {
                 role: 'system',
                 content: '你是营养分析助手。根据用户文字描述的食物与份量估算整餐热量（kcal）和蛋白质/碳水/脂肪（g）。只返回严格的 JSON 对象，不要其他说明：{"mealType":"breakfast|lunch|dinner","summary":"简短餐食描述","calories":550,"proteinG":30,"carbsG":65,"fatG":16,"items":[{"name":"食物","grams":150,"calories":250,"proteinG":20}]}'
               },
-              { role: 'user', content: `餐次默认：${MEAL_LABELS[fallbackSlot]}；描述：${textDescription}` }
+              { role: 'user', content: `餐次默认：${resolvedSlotLabel}；描述：${textDescription}` }
             ]
           });
           const obj = extractJsonObject(rawJson);
           if (obj && Number.isFinite(Number(obj.calories)) && Number(obj.calories) > 0) {
             source = 'ai_text';
             parsed = {
-              mealType: parseMealType(mealTypeHint) || parseMealType(obj.mealType) || fallbackSlot,
+              mealType: resolvedSlot,
               summary: String(obj.summary || textDescription).slice(0, 120),
               calories: Math.round(Number(obj.calories)),
               proteinG: Math.round(Number(obj.proteinG || 0) * 10) / 10,
@@ -343,10 +351,10 @@ export class HealthPlannerService {
         }
       }
       if (!parsed) {
-        parsed = fallbackEstimateMealText(textDescription, fallbackSlot);
-        parsed.mealType = parseMealType(mealTypeHint) || parsed.mealType;
+        parsed = fallbackEstimateMealText(textDescription, resolvedSlot);
       }
     }
+    parsed.mealType = resolvedSlot;
 
     const { log, appleSyncItem } = this.plannerStore.addMealLog(userId, day, { ...parsed, source }, true);
     const updatedPlan = this.computeUserPlan(userId, { day });
@@ -373,6 +381,7 @@ export class HealthPlannerService {
       activeEnergyKcal: normalizeFiniteNumber(payload.activeEnergyKcal ?? payload.activeCalories),
       restingEnergyKcal: normalizeFiniteNumber(payload.restingEnergyKcal ?? payload.basalEnergyKcal),
       weightKg: normalizeFiniteNumber(payload.weightKg ?? payload.weight),
+      bodyFatPct: normalizeFiniteNumber(payload.bodyFatPct),
       dietaryEnergyKcal: normalizeFiniteNumber(payload.dietaryEnergyKcal ?? payload.dietaryCalories),
       proteinG: normalizeFiniteNumber(payload.proteinG ?? payload.protein)
     };
@@ -398,10 +407,20 @@ export class HealthPlannerService {
     };
   }
 
-  pullPendingAppleNutrition(bearerToken) {
+  pullPendingAppleNutrition(bearerToken, rawLimit = null) {
     const user = this.plannerStore.findUserByToken(bearerToken);
     if (!user) return { status: 401, body: { error: '同步令牌无效或已重置' } };
-    const items = this.plannerStore.pullPendingAppleSync(user.userId);
+    const limit = rawLimit === null ? undefined : Number(rawLimit);
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) {
+      return { status: 400, body: { error: 'limit 必须为 1–100 的整数' } };
+    }
+    const items = this.plannerStore.pullPendingAppleSync(user.userId, limit).map(item => {
+      if (!item || typeof item !== 'object') return item;
+      const rawIso = typeof item.loggedAtIso === 'string' ? item.loggedAtIso.trim() : '';
+      const parsedMs = rawIso ? Date.parse(rawIso) : NaN;
+      const loggedAtIso = formatBeijingIso(parsedMs, item.day);
+      return loggedAtIso && loggedAtIso !== item.loggedAtIso ? { ...item, loggedAtIso } : item;
+    });
     return { status: 200, body: { ok: true, count: items.length, items } };
   }
 
@@ -417,7 +436,7 @@ export class HealthPlannerService {
     const acked = this.plannerStore.ackAppleSync(user.userId, ids);
     return {
       status: 200,
-      body: { ok: true, acked, remaining: this.plannerStore.pullPendingAppleSync(user.userId).length }
+      body: { ok: true, acked, remaining: (user.pendingAppleSync || []).length }
     };
   }
 
@@ -489,7 +508,125 @@ export class HealthPlannerService {
     }
   }
 
-  // ---- Scheduled Push Scheduler ----
+  async requestWatchReport(userId) {
+    if (!this.enabled()) return 'unavailable';
+    const uid = String(userId);
+    if (this.manualWatchReports.has(uid)) return 'busy';
+    this.manualWatchReports.add(uid);
+    try {
+      const user = this.plannerStore.getUser(userId);
+      const canDeliver = () => this.enabled() && this.plannerStore.getUser(userId) === user;
+      if (!await this.canReachMember(userId, user?.groupId) || !canDeliver()) return 'unavailable';
+      if (!user) return 'missing';
+      const data = this.plannerStore.watchDays.get(userId, 'yesterday', this.now());
+      if (!data) return 'missing';
+      return await this.sendWatchReport(user, data, canDeliver);
+    } finally {
+      this.manualWatchReports.delete(uid);
+    }
+  }
+
+  watchReportDue(user, day, slot) {
+    const now = beijingDateParts(this.now());
+    return this.enabled() && this.plannerStore.getUser(user.userId) === user
+      && user.push?.watchReport === true && this.settings.pushSlots.watchReport === slot
+      && (privateAllowed(this.configStore.config, user.userId) || groupAllowed(this.configStore.config, user.groupId))
+      && now.day === day && now.time >= slot;
+  }
+
+  async sendWatchReport(user, data, canDeliver, scheduledRetry = null) {
+    const previousDate = priorDay(data.date);
+    const previous = this.plannerStore.watchDays.get(user.userId, previousDate);
+    const report = buildWatchDailyReport(data, previous);
+    // Reuse generated advice for a known delivery failure of the same upload.
+    let advice = scheduledRetry?.advice;
+    if (!advice) {
+      try {
+        if (this.askModel && modelConfig(this.configStore.config, 'chat').deepseekKey) {
+          advice = normalizeWatchAdvice(await this.askModel(buildWatchAdvicePrompt(report)));
+        }
+      } catch { /* Local advice also works when the model is offline. */ }
+      if (scheduledRetry) scheduledRetry.advice = advice;
+    }
+    const adviceSource = advice?.length ? 'model' : 'local';
+    if (adviceSource === 'local') advice = fallbackWatchAdvice(report);
+    if (!canDeliver()) return 'unavailable';
+    const image = await this.renderCard(() => buildWatchReportCardHtml({ report, advice, adviceSource }));
+    const { metrics } = report.summary;
+    const observations = [
+      report.sleepRange && `主要睡眠 ${Math.round(report.sleepRange.totalAsleepMin)} 分钟`,
+      metrics.stepCount && `${Math.round(metrics.stepCount.sum)} 步`,
+      metrics.restingHeartRate && `静息心率 ${Math.round(metrics.restingHeartRate.avg)} 次/分`,
+      metrics.oxygenSaturation && `血氧最低点测值 ${metrics.oxygenSaturation.min}%`
+    ].filter(Boolean);
+    const text = [`Apple Watch 健康日报 · ${data.date}`,
+      ...observations,
+      adviceSource === 'model' ? '今日建议' : '参考建议（本地生成）',
+      ...advice.map(item => `${item.title}：${item.text}`)
+    ].join('\n');
+    // Account access, subscription and schedule can change during model generation or rendering.
+    if (!canDeliver() || !await this.canReachMember(user.userId, user.groupId) || !canDeliver()) return 'unavailable';
+    if (scheduledRetry && !this.plannerStore.claimPushSlot(user.userId, data.date, 'watchReport')) return 'unavailable';
+    try {
+      const segment = image ? { type: 'image', data: { file: 'base64://' + image.toString('base64') } }
+        : { type: 'text', data: { text } };
+      const send = part => this.onebot('send_private_msg', { user_id: user.userId, message: [part] }, this.configStore.config, 120);
+      try {
+        await send(segment);
+      } catch (error) {
+        if (!image || onebotFailureInfo(error).kind !== 'media_transfer') throw error;
+        if (!await this.canReachMember(user.userId, user.groupId) || !canDeliver()) return 'unavailable';
+        await send({ type: 'text', data: { text } });
+      }
+      if (scheduledRetry) this.watchRetries.delete(user.userId);
+      return 'sent';
+    } catch (error) {
+      if (!scheduledRetry) throw error;
+      const { kind } = onebotFailureInfo(error);
+      // Keep the claim when QQ might already have delivered the message.
+      if (['unreachable', 'auth', 'rejected', 'media_transfer'].includes(kind)) {
+        this.plannerStore.releasePushSlot(user.userId, data.date, 'watchReport');
+      }
+      this.log('warn', `Watch 日报私聊未确认（${kind}，第 ${scheduledRetry.attempt} 次）`, { source: 'health_planner' });
+    }
+  }
+
+  async tickWatchReports(day, time, slot) {
+    if (!slot || time < slot) return;
+    const scheduledAt = Date.parse(`${day}T${slot}:00+08:00`);
+    let started = 0;
+    for (const [id, state] of this.watchRetries) {
+      if (state.day !== day || !this.plannerStore.getUser(id)?.push?.watchReport) this.watchRetries.delete(id);
+    }
+    for (const user of Object.values(this.plannerStore.state.users)) {
+      if (started >= 3 || !this.enabled()) break;
+      if (!this.watchReportDue(user, day, slot)) continue;
+      const claimedToday = Object.entries(user.pushedSlots || {}).some(([key, at]) =>
+        key.endsWith('|watchReport') && beijingDateParts(at).day === day);
+      if (claimedToday) continue;
+      const retry = this.watchRetries.get(user.userId);
+      if (retry && retry.after > this.now()) continue;
+      try {
+        const data = this.plannerStore.watchDays.get(user.userId, 'yesterday', scheduledAt);
+        if (!data || Object.hasOwn(user.pushedSlots || {}, `${data.date}|watchReport`)) {
+          this.watchRetries.set(user.userId, { day, attempt: 0, after: this.now() + 5 * 60_000 });
+          continue;
+        }
+        started++;
+        const attempt = (retry?.attempt || 0) + 1;
+        const delayMinutes = Math.min(120, 15 * 2 ** (attempt - 1));
+        const next = { day, attempt, after: this.now() + delayMinutes * 60_000, collectedAt: data.collectedAt,
+          advice: retry?.collectedAt === data.collectedAt ? retry.advice : null };
+        this.watchRetries.set(user.userId, next);
+        const canDeliver = () => this.watchReportDue(user, day, slot);
+        if (await this.canReachMember(user.userId, user.groupId) && canDeliver()) {
+          await this.sendWatchReport(user, data, canDeliver, next);
+        }
+      } catch {
+        this.log('warn', '未能处理用户的 Watch 日报', { source: 'health_planner' });
+      }
+    }
+  }
 
   resolveDueSlotsForUser(user, nowMin, pushSlots) {
     const mode = user.push?.mode || 'all';
@@ -501,28 +638,32 @@ export class HealthPlannerService {
 
     const isDue = hhmm => {
       const m = parseMinutes(hhmm);
-      return m >= 0 && nowMin >= m && nowMin - m < 15;
+      return m >= 0 && ((nowMin - m + 1440) % 1440) < 15;
+    };
+    const resolveSlot = (slotKey, singleMealType, hhmm) => {
+      const m = parseMinutes(hhmm);
+      return { slotKey, singleMealType, wrappedMidnight: m >= 0 && nowMin < m };
     };
 
     if (mode === 'morning') {
       const targetTime = morningSlot || breakfastSlot;
-      if (isDue(targetTime)) slotsToSend.push({ slotKey: 'morningOverview', singleMealType: '' });
+      if (isDue(targetTime)) slotsToSend.push(resolveSlot('morningOverview', '', targetTime));
       return slotsToSend;
     }
 
     if (mode === 'meals') {
       const bTime = breakfastSlot || morningSlot;
-      if (isDue(bTime)) slotsToSend.push({ slotKey: 'breakfast', singleMealType: 'breakfast' });
-      if (isDue(lunchSlot)) slotsToSend.push({ slotKey: 'lunch', singleMealType: 'lunch' });
-      if (isDue(dinnerSlot)) slotsToSend.push({ slotKey: 'dinner', singleMealType: 'dinner' });
+      if (isDue(bTime)) slotsToSend.push(resolveSlot('breakfast', 'breakfast', bTime));
+      if (isDue(lunchSlot)) slotsToSend.push(resolveSlot('lunch', 'lunch', lunchSlot));
+      if (isDue(dinnerSlot)) slotsToSend.push(resolveSlot('dinner', 'dinner', dinnerSlot));
       return slotsToSend;
     }
 
     // Default 'all': morning overview + lunch/dinner dynamic meal reminders
-    if (isDue(morningSlot)) slotsToSend.push({ slotKey: 'morningOverview', singleMealType: '' });
-    else if (!morningSlot && isDue(breakfastSlot)) slotsToSend.push({ slotKey: 'breakfast', singleMealType: 'breakfast' });
-    if (isDue(lunchSlot)) slotsToSend.push({ slotKey: 'lunch', singleMealType: 'lunch' });
-    if (isDue(dinnerSlot)) slotsToSend.push({ slotKey: 'dinner', singleMealType: 'dinner' });
+    if (isDue(morningSlot)) slotsToSend.push(resolveSlot('morningOverview', '', morningSlot));
+    else if (!morningSlot && isDue(breakfastSlot)) slotsToSend.push(resolveSlot('breakfast', 'breakfast', breakfastSlot));
+    if (isDue(lunchSlot)) slotsToSend.push(resolveSlot('lunch', 'lunch', lunchSlot));
+    if (isDue(dinnerSlot)) slotsToSend.push(resolveSlot('dinner', 'dinner', dinnerSlot));
     return slotsToSend;
   }
 
@@ -564,8 +705,20 @@ export class HealthPlannerService {
   }
 
   async tick() {
-    if (this.scheduled || !this.enabled()) return;
-    this.scheduled = true;
+    if (!this.enabled()) return;
+    const { day, time } = beijingDateParts(this.now());
+    this.watchJob ||= this.tickWatchReports(day, time, this.settings.pushSlots.watchReport)
+      .finally(() => { this.watchJob = null; });
+    await Promise.all([this.tickMeals(), this.watchJob]);
+  }
+
+  get scheduled() {
+    return this.mealsRunning || this.watchJob !== null;
+  }
+
+  async tickMeals() {
+    if (this.mealsRunning) return;
+    this.mealsRunning = true;
     try {
       const nowMs = this.now();
       const { day, time } = beijingDateParts(nowMs);
@@ -581,11 +734,13 @@ export class HealthPlannerService {
         const targetGroup = user.push?.channel === 'group' && user.push?.targetGroupId ? user.push.targetGroupId : user.groupId;
         if (!await this.canReachMember(user.userId, targetGroup)) continue;
 
+        const prevDay = beijingDateParts(nowMs - 86_400_000).day;
         for (const item of due) {
           if (!this.enabled()) break;
-          if (!this.plannerStore.claimPushSlot(user.userId, day, item.slotKey)) continue;
+          const claimDay = item.wrappedMidnight ? prevDay : day;
+          if (!this.plannerStore.claimPushSlot(user.userId, claimDay, item.slotKey)) continue;
           try {
-            await this.sendScheduledPush(user, item, day);
+            await this.sendScheduledPush(user, item, claimDay);
             this.log('info', `已推送饮食规划（用户 ${user.userId}，时段 ${item.slotKey}）`, {
               source: 'health_planner',
               userId: user.userId,
@@ -601,19 +756,17 @@ export class HealthPlannerService {
         }
       }
     } finally {
-      this.scheduled = false;
+      this.mealsRunning = false;
     }
   }
 
   start() {
     if (this.timer || this.closed) return;
     const step = async () => {
-      this.timer = null;
-      try { await this.tick(); } catch { this.log('warn', '定时饮食检查未完成'); }
-      if (!this.closed) {
-        this.timer = setTimeout(step, 60000);
-        this.timer.unref();
-      }
+      if (this.closed) return;
+      this.timer = setTimeout(step, 60000);
+      this.timer.unref();
+      try { await this.tick(); } catch { this.log('warn', '定时健康推送检查未完成'); }
     };
     this.timer = setTimeout(step, 1500);
     this.timer.unref();
@@ -621,8 +774,11 @@ export class HealthPlannerService {
 
   close() {
     this.closed = true;
+    this.watchRetries.clear();
+    this.manualWatchReports.clear();
     clearTimeout(this.timer);
     this.timer = null;
+    this.helpImage?.cancel?.();
     for (const controller of this.controllers) controller.abort();
     this.controllers.clear();
   }

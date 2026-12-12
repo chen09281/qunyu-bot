@@ -41,7 +41,8 @@ const suppressed = (entry, group) => entry.suppressedGroups?.includes(group.id);
 const preferred = (entry, group) => entry.preferredGroups?.includes(group.id);
 const fallback = (entry, group) => entry.fallbackGroups?.includes(group.id);
 const matches = (entry, group) => (entry.matchedSubscriptions || []).filter(other => other.groups.includes(group.id));
-const label = (entry, group) => !entry.enabled ? '已暂停' : !group.authorized ? '本群未授权' : suppressed(entry, group) ? '本群优先抖音' : entry.lastError ? '需要处理' : fallback(entry, group) ? '暂用 B 站推送' : entry.lastWarning ? '部分来源异常' : preferred(entry, group) ? '本群优先来源' : !entry.initializedAt ? '等待首次检查' : '已记录现有内容';
+const deliveryWaiting = entry => entry.pending > 0 && (entry.deliveryState === 'blocked' || entry.deliveryState === 'verify');
+const label = (entry, group) => !entry.enabled ? '已暂停' : !group.authorized ? '本群未授权' : suppressed(entry, group) ? '本群优先抖音' : deliveryWaiting(entry) ? '等待 QQ 恢复' : entry.lastError || entry.lastReadFailed ? '需要处理' : fallback(entry, group) ? '暂用 B 站推送' : entry.lastWarning ? '部分来源异常' : preferred(entry, group) ? '本群优先来源' : !entry.initializedAt ? '等待首次检查' : '已记录现有内容';
 function selectGame() { draft.value.name = `${gameInfo(draft.value.source).name} · 活动与前瞻`; }
 function changeType() { draft.value.source = draft.value.type === 'game' ? games[0].id : ''; if (draft.value.type === 'game') selectGame(); }
 async function addGame(game) {
@@ -117,10 +118,11 @@ async function edit(entry) {
             <div class="group-tools"><span>{{ group.authorized ? '新内容只推送到订阅它的群聊' : '本群不再接收推送，请恢复群授权或取消订阅' }}</span><button v-if="group.authorized" type="button" class="text-button" @click="addForGroup(group.id)">＋ 为本群添加</button></div>
             <p v-if="!group.entries.length" class="grouped-empty">这个群还没有订阅博主，点击“为本群添加”开始。</p>
             <article v-for="entry in group.entries" :key="entry.id" class="subscription-entry">
-              <div class="entry-heading"><div><span class="entry-type">{{ types[entry.type] }}</span><h4>{{ entry.lastTitle || entry.name }}</h4></div><span class="entry-status" :class="{ warning: entry.lastError || entry.lastWarning || !group.authorized, priority: suppressed(entry, group) }">{{ label(entry, group) }}</span></div>
+              <div class="entry-heading"><div><span class="entry-type">{{ types[entry.type] }}</span><h4>{{ entry.lastTitle || entry.name }}</h4></div><span class="entry-status" :class="{ warning: deliveryWaiting(entry) || entry.lastError || entry.lastReadFailed || entry.lastWarning || !group.authorized, priority: suppressed(entry, group) }">{{ label(entry, group) }}</span></div>
               <p class="entry-meta">最近检查：{{ date(entry.checkedAt) }} · 已推送 {{ entry.sent }} 次 · 待发送 {{ entry.pending }} 次</p>
-              <p v-if="entry.nextCheckAt && entry.enabled && group.authorized" class="entry-meta">下次自动检查：{{ date(entry.nextCheckAt) }}（北京时间）<span v-if="entry.lastError"> · 失败后已延长间隔，可点击“检查更新”立即重试。</span></p>
+              <p v-if="entry.nextCheckAt && entry.enabled && group.authorized" class="entry-meta">下次自动检查：{{ date(entry.nextCheckAt) }}（北京时间）<span v-if="entry.lastError || entry.lastReadFailed"> · 失败后已延长间隔，可点击“检查更新”立即重试。</span></p>
               <p v-if="entry.lastError" class="entry-error">{{ entry.lastError }}</p>
+              <p v-else-if="entry.lastReadFailed" class="entry-error">最近一次抓取订阅源失败，请检查登录态或网络后点击“检查更新”重试。</p>
               <p v-if="entry.lastWarning" class="entry-warning">{{ entry.lastWarning }}</p>
               <details class="entry-details"><summary>来源与运行详情<span v-if="entry.groups.length > 1"> · {{ entry.groups.length }} 个群共用来源</span></summary>
               <p class="entry-source">{{ entry.type === 'game' ? gameInfo(entry.source)?.name : entry.source }}<span v-if="entry.lastTitle && entry.lastTitle !== entry.name"> · {{ entry.name }}</span></p>

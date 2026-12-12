@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Bot } from '../src/bot.mjs';
+import { onebotResponseError } from '../src/onebot-errors.mjs';
 import { Conversations } from '../src/conversations.mjs';
 import { defaultConfig, validatePatch } from '../src/config.mjs';
 import { LinkParser, socialLink, extractSocialLinks, runLinkWorker, socialPlatforms } from '../src/social-links.mjs';
@@ -168,20 +169,22 @@ test('手机小程序分享视频进入自动解析并以视频发送', async ()
   bot.close();
 });
 
-test('自动解析受群白名单、账户、启停和独立去重控制；不同群相同链接可解析', async () => {
+test('自动解析受群白名单、账户、启停和独立去重控制；不同群复用解析结果并分别发送', async () => {
   const s = store(), bot = new Bot(s, new Conversations(), fakeParser(false)); let parsed = 0;
-  bot.links.parse = async () => { parsed++; return { title: '帖子', media: [], cleanup() {} }; }; bot.onebot = async () => {};
+  const groups = [];
+  bot.links.parse = async () => { parsed++; return { title: '帖子', media: [], cleanup() {} }; };
+  bot.onebot = async (_action, params) => groups.push(params.group_id);
   for (const patch of [{ message_type: 'private' }, { user_id: 10001 }, { post_type: 'message_sent' }, { self_id: 'bad' }]) {
     bot.receive(event(undefined, patch));
   }
   s.config.allowedGroups = ['99999']; bot.receive(event()); s.config.allowedGroups = ['10003', '10004'];
-  s.config.botId = '99999'; bot.receive(event()); s.config.botId = '';
   s.config.enabled = false; bot.receive(event()); s.config.enabled = true;
   s.config.linkParsingEnabled = false; bot.receive(event()); s.config.linkParsingEnabled = true;
   assert.equal(parsed, 0);
   bot.receive(event()); await wait(() => bot.active === 0);
   bot.receive(event(undefined, { message_id: 2 })); assert.equal(parsed, 1);
-  bot.receive(event(undefined, { message_id: 3, group_id: 10004 })); await wait(() => bot.active === 0); assert.equal(parsed, 2);
+  bot.receive(event(undefined, { message_id: 3, group_id: 10004 })); await wait(() => bot.active === 0);
+  assert.equal(parsed, 1); assert.deepEqual(groups, [10003, 10004]); assert.equal(bot.stats.linkCacheHits, 1);
   bot.close();
 });
 
@@ -258,8 +261,9 @@ test('抖音图集合并转发超时准确记录发送阶段，不重试且保�
   bot.receive(event('https://v.douyin.com/IfDq5XfcWII/')); await wait(() => !bot.active);
   assert.equal(calls, 1); assert.equal(cleaned, 0); assert.equal(bot.stats.linksParsed, 0); assert.equal(bot.stats.linksFailed, 1);
   const detail = bot.logDetail(bot.logs[0].id);
-  assert.equal(detail.replyStatus, 'send_failed'); assert.equal(detail.linkStage, 'album');
-  assert.match(detail.message, /QQ 合并转发上传失败或未确认：请求超时/);
+  assert.equal(detail.replyStatus, 'send_uncertain'); assert.equal(detail.linkStage, 'album');
+  assert.match(detail.message, /QQ 合并转发结果未确认，请求超时/);
+  assert.equal(detail.deliveryParts[0].status, 'uncertain');
 });
 
 test('发出卡片后暂停机器人，抖音图集原图不再发送', async t => {
@@ -276,7 +280,7 @@ test('合并转发失败不自动散发图片刷屏，单张图片继续正常�
   const parser = fakeParser(); let count = 0;
   parser.parse = async () => ({ title: '图集', media: Array.from({ length: 2 }, (_, i) => ({ type: 'image', file: `file:///test/${i}.jpg` })), cleanup() {} });
   const bot = new Bot(store(), new Conversations(), parser);
-  bot.onebot = async action => { count++; assert.equal(action, 'send_group_forward_msg'); throw new Error('合并转发上传失败'); };
+  bot.onebot = async action => { count++; assert.equal(action, 'send_group_forward_msg'); throw onebotResponseError({ status: 'failed', retcode: 1200, message: '合并转发上传失败' }); };
   bot.receive(event()); await wait(() => bot.active === 0);
   assert.equal(count, 1); assert.equal(bot.stats.linksFailed, 1); assert.equal(bot.stats.linksParsed, 0);
   assert.equal(bot.logDetail(bot.logs[0].id).replyStatus, 'send_failed'); bot.close();
@@ -288,7 +292,7 @@ test('合并转发失败不自动散发图片刷屏，单张图片继续正常�
   assert.equal(calls[1].params.message[0].type, 'image'); single.close();
 });
 
-test('链接下载仅并发一个，其他用户的文字提问仍可执行；暂停后丢弃下载结果', async () => {
+test('同群链接按顺序处理，其他用户的文字提问仍可执行；暂停后丢弃下载结果', async () => {
   const s = store(), bot = new Bot(s, new Conversations(), fakeParser()); let release, parsing = 0, sent = 0;
   bot.links.parse = async () => { parsing++; return new Promise(resolve => { release = () => resolve({ title: '视频', media: [], cleanup() {} }); }); };
   bot.onebot = async () => { sent++; }; bot.completion = async () => ({ text: '文字回答' });
@@ -301,10 +305,12 @@ test('链接下载仅并发一个，其他用户的文字提问仍可执行；�
 
 test('NapCat 发送视频失败不误报成功，保留失败状态且不自动重发；配置校验限制下载资源', async () => {
   const s = store(), bot = new Bot(s, new Conversations(), fakeParser()); let calls = 0;
-  bot.onebot = async () => { if (++calls === 2) throw new Error('视频上传失败'); };
+  bot.onebot = async () => { if (++calls === 2) throw onebotResponseError({ status: 'failed', retcode: 1200, message: '视频上传失败' }); };
   bot.receive(event()); await wait(() => bot.active === 0);
   assert.equal(calls, 2); assert.equal(bot.stats.linksParsed, 0); assert.equal(bot.stats.videosSent, 0);
-  assert.equal(bot.stats.linksFailed, 1); assert.equal(bot.logDetail(bot.logs[0].id).replyStatus, 'send_failed'); bot.close();
+  const detail = bot.logDetail(bot.logs[0].id);
+  assert.equal(bot.stats.linksPartial, 1); assert.equal(detail.replyStatus, 'partial_sent');
+  assert.deepEqual(detail.deliveryParts.map(p => p.status), ['sent', 'failed']); bot.close();
   assert.equal(defaultConfig().linkMaxVideoMB, 400);
   assert.equal(validatePatch(defaultConfig(), { linkMaxVideoMB: 400 }).linkMaxVideoMB, 400);
   for (const patch of [{ linkMaxVideoMB: 401 }, { linkMaxVideoMB: 0 }, { linkMaxDuration: 0 }, { linkTimeoutSeconds: 601 }, { linkParsingEnabled: 'true' }, { linkCooldownSeconds: -1 }]) assert.throws(() => validatePatch(defaultConfig(), patch));
@@ -329,7 +335,7 @@ test('先发解析卡片再发图片聊天记录，卡片发送失败时退回�
 
   const failing = new Bot(store(), new Conversations(), parser), fallback = [];
   failing.onebot = async (action, params) => {
-    if (action === 'send_group_msg' && params.message[0].type === 'image') throw new Error('卡片上传失败');
+    if (action === 'send_group_msg' && params.message[0].type === 'image') throw onebotResponseError({ status: 'failed', retcode: 1200, message: '卡片上传失败' });
     fallback.push({ action, params });
   };
   failing.receive(event()); await wait(() => failing.active === 0);
@@ -530,4 +536,44 @@ test('未配置模型密钥时可独立解析链接，群聊和私聊模型请�
   assert.equal(bot.receive(event('', { message_id: 2, message: [{ type: 'at', data: { qq: '10001' } }, ...text('你好')] })).ignored, 'model_not_configured');
   assert.equal(bot.receive(event('', { message_id: 3, message_type: 'private', group_id: undefined, message: text('你好') })).ignored, 'model_not_configured');
   assert.equal(bot.status().triggered, 0); assert.equal(bot.status().failed, 0);
+});
+
+test('支持 X 镜像域名、裸链接、零宽字符、share/markdown/大 JSON 卡片及 raw_message 回退', () => {
+  const canonical = 'https://x.com/momiko_124/status/2123060896566325609';
+  for (const input of [
+    `${canonical}?s=20&t=abc`,
+    'https://fxtwitter.com/momiko_124/status/2123060896566325609',
+    'https://vxtwitter.com/momiko_124/status/2123060896566325609',
+    'https://fixupx.com/momiko_124/status/2123060896566325609',
+    'https://xcancel.com/momiko_124/status/2123060896566325609/analytics',
+    `\u200b${canonical}\u200b`,
+    `${canonical}好好看`,
+  ]) {
+    assert.equal(socialLink(input)?.url, canonical, input);
+  }
+  assert.equal(socialLink('https://fxtwitter.com/momiko_124'), null);
+  assert.equal(extractSocialLinks(event('看看 x.com/momiko_124/status/2123060896566325609'))[0]?.url, canonical);
+  assert.equal(extractSocialLinks(event('', { message: [{ type: 'share', data: { url: canonical, title: 'X' } }] }))[0]?.url, canonical);
+  assert.equal(extractSocialLinks(event('', { message: [{ type: 'markdown', data: { content: `[推文](${canonical})` } }] }))[0]?.url, canonical);
+  assert.equal(extractSocialLinks(event('', { message: [{ type: 'json', data: { data: { meta: { news: { jumpUrl: canonical } }, pad: 'x'.repeat(25000) } } }] }))[0]?.url, canonical);
+  assert.equal(extractSocialLinks(event('', { message: [{ type: 'json', data: { data: JSON.stringify({ meta: { news: { jumpUrl: canonical } }, pad: 'x'.repeat(25000) }) } }] }))[0]?.url, canonical);
+  assert.equal(extractSocialLinks(event('', { message: [{ type: 'reply', data: { id: '1' } }], raw_message: `[CQ:reply,id=1][CQ:json,data={"url":"${canonical}"}]` }))[0]?.url, canonical);
+});
+
+test('X 链接被关闭或无代理网络失败时运行日志可见清晰原因，不同登录账号均可自动处理', async t => {
+  const s = store(); s.config.linkParsingEnabled = false;
+  const bot = new Bot(s, new Conversations(), fakeParser(false)); t.after(() => bot.close());
+  bot.onebot = async () => {};
+  const tweet = 'https://x.com/momiko_124/status/2123060896566325609';
+  assert.deepEqual(bot.receive(event('', { message: [{ type: 'share', data: { url: tweet, title: 'X' } }] })), { ignored: 'link_disabled' });
+  assert.match(bot.logs[0].message, /自动链接解析已关闭/);
+  assert.ok(bot.logDetail(bot.logs[0].id).receivedMessage.includes(tweet));
+
+  s.config.linkParsingEnabled = true; s.config.botId = '99999';
+  bot.links.parse = async () => { throw new Error('解析平台无法连接或链接已失效'); };
+  assert.deepEqual(bot.receive(event(tweet, { self_id: 3865033985, message_id: 4 })), { accepted: true });
+  assert.equal(bot.selfId, '3865033985');
+  await wait(() => bot.active === 0);
+  assert.equal(bot.logs[0].level, 'error');
+  assert.match(bot.logs[0].message, /SOCKS5 代理/);
 });

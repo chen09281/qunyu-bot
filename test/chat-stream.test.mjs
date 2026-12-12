@@ -123,3 +123,15 @@ test('无超时且上游一直未返回数据时，撤销授权仍会中断请�
   allowed = false; t.mock.timers.tick(1000); await assert.rejects(pending, error => error.cancelled && error.message === '授权已撤销');
   assert.equal(bot.controllers.size, 0);
 });
+
+test('长思考分块读取支持单块空闲超时保护', async t => {
+  const { readChunkWithIdleTimeout } = await import('../src/chat-stream.mjs');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fakeReader = {
+    read: () => new Promise(() => {}),
+    cancel: async () => {}
+  };
+  const pending = readChunkWithIdleTimeout(fakeReader, 5000);
+  t.mock.timers.tick(5001);
+  await assert.rejects(pending, /无数据|超时|timeout/i);
+});

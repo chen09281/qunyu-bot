@@ -32,6 +32,8 @@ for line in (folder/'SHA256SUMS').read_text().splitlines():
   assert.equal(existsSync(join(appDir,'docs/subscriptions.md')),true);
   assert.equal(existsSync(join(appDir,'docs/tavern.md')),true);
   const code=`import {createApplication} from './src/server.mjs';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
 const app=await createApplication({dataDir:process.env.DELIVERY_TEST_DATA,initialPassword:'',bilibiliAutoStart:false});
 try{await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+app.server.address().port;
 const setup=await(await fetch(base+'/api/setup')).json();if(!setup.required)throw Error('fresh setup missing');
@@ -39,7 +41,8 @@ if(app.subscriptions.status().settings.enabled)throw Error('subscriptions unexpe
 const {parseFeed}=await import('./src/subscriptions/feeds.mjs');
 try{await parseFeed('<rss version="2.0"><channel><title>Test</title></channel></rss>','https://example.com/rss');throw Error('missing parser accepted');}catch(error){if(error.code!=='RSS_PARSER_MISSING'||!error.message.includes('npm ci'))throw error;}
 const page=await fetch(base+'/');if(!page.ok||!(await page.text()).includes('/assets/'))throw Error('prebuilt frontend missing');
-const response=await fetch(base+'/api/setup-admin',{method:'POST',headers:{'Content-Type':'application/json','X-Admin-Request':'1'},body:JSON.stringify({username:'handover_admin',password:'password8',confirmPassword:'password8'})});if(response.status!==201)throw Error('cannot initialize delivered app');
+const setupCode=readFileSync(join(process.env.DELIVERY_TEST_DATA,'admin-setup-code.txt'),'utf8').trim();
+const response=await fetch(base+'/api/setup-admin',{method:'POST',headers:{'Content-Type':'application/json','X-Admin-Request':'1'},body:JSON.stringify({username:'handover_admin',password:'password8',confirmPassword:'password8',setupCode})});if(response.status!==201)throw Error('cannot initialize delivered app');
 console.log('delivery-smoke-ok');}finally{app.server.closeAllConnections();await new Promise(resolve=>app.server.close(resolve));}`;
   const smoke=spawnSync(process.execPath,['--input-type=module','-e',code],{cwd:appDir,env:{...process.env,DELIVERY_TEST_DATA:join(dir,'smoke-data')},encoding:'utf8',timeout:15000});
   assert.equal(smoke.status,0,smoke.stdout+smoke.stderr);assert.match(smoke.stdout,/delivery-smoke-ok/);

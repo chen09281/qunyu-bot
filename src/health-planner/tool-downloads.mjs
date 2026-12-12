@@ -7,38 +7,49 @@ const moduleDir = dirname(fileURLToPath(import.meta.url));
 const shortcutsDir = join(moduleDir, 'shortcuts');
 const assetsDir = join(moduleDir, 'tool');
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.3';
+export const WATCH_SHARING_SETTINGS = '设置 → App → 快捷指令 → 高级 → 允许共享大量数据';
 
 export const SHORTCUT_ITEMS = [
-  {
-    name: 'health-quick-log-meal.shortcut',
-    qqFilename: '桌面一键记一餐.shortcut',
-    title: '桌面一键记一餐',
-    tag: 'RECOMMENDED · 复制即识别',
-    featured: true,
-    summary: '支持直接识别剪贴板中复制的菜名/外卖文字或截图，也支持粘贴修改、拍照与相册选图，直连 DeepSeek / 识图并写回 Apple 健康。',
-    pills: ['识别剪贴板文字/截图', '自动写回健康', '剩余预算通知'],
-    detail: '默认置顶「识别剪贴板内容」，复制文字或截图后点一下即可识别入账并弹出今日剩余预算；亦可直接让 QQ Bot 发到私聊或群内导入。'
-  },
-  {
-    name: 'health-sync-apple-to-bot.shortcut',
-    qqFilename: '同步Apple健康到Bot.shortcut',
-    title: '同步 Apple 健康到 Bot',
-    tag: 'APPLE HEALTH → BOT',
-    featured: false,
-    summary: '读取手机今日步数、活动能量与最新体重，上传后自动按真实运动消耗动态修正每日热量目标。',
-    pills: ['今日步数', '活动能量', '最新体重'],
-    detail: '建议在「快捷指令 → 自动化」新建一个每日定时个人自动化（如 11:15 / 17:15 / 22:00）静默同步。'
-  },
   {
     name: 'health-meals-bot-to-apple.shortcut',
     qqFilename: 'Bot记餐写回Apple健康.shortcut',
     title: 'Bot 记餐写回 Apple 健康',
-    tag: 'BOT → APPLE HEALTH',
+    tag: 'RECOMMENDED · VPS → APPLE HEALTH',
+    featured: true,
+    summary: '将 VPS / QQ 端记录的待同步餐食（膳食能量、蛋白质、碳水、总脂肪）与体重/体脂，按原记录日期单向写入 Apple 健康并确认出队。',
+    pills: ['单向 VPS → Apple 健康', '膳食能量 / 营养素 / 体征', '每次最多 50 条'],
+    detail: '仅写入 Apple 健康，不读取或上传手机步数/活动消耗。建议在「快捷指令 → 自动化」新建每日定时个人自动化（如 13:00 / 19:30 / 22:30）静默写回。'
+  },
+  {
+    name: 'health-watch-yesterday-to-bot.shortcut',
+    qqFilename: '上传昨日AppleWatch健康.shortcut',
+    title: '上传昨日 Apple Watch 健康',
+    tag: 'DAILY 12:00 · APPLE WATCH → VPS',
+    featured: true,
+    summary: '批量读取 Apple Watch 昨日活动能耗、步数、运动/站立、心率/静息心率/HRV、血氧、呼吸频率、夜间腕温与睡眠阶段，静默上传到 VPS 按日加密归档。',
+    pills: ['每天 12:00 定时自动化', '15 项核心 Watch 指标', '支持按日期补传'],
+    detail: '按时间段分批读取原始样本。某项无法完整读取时会提示缺失项，其余完整指标继续上传。请先解锁手动运行一次。'
+  },
+  {
+    name: 'health-quick-log-meal.shortcut',
+    qqFilename: '桌面一键记一餐.shortcut',
+    title: '桌面一键记一餐',
+    tag: 'QUICK LOG · 记餐并写入健康',
     featured: false,
-    summary: '如果你平时在 QQ 里发 /记一餐，这个指令可以把待写入队列的膳食能量与蛋白批量补写入 Apple 健康并出队。',
-    pills: ['膳食能量 kcal', '蛋白质 / 碳水 / 脂肪', '批量出队确认'],
-    detail: '使用「桌面一键记一餐」时会自动当场写回 Apple 健康；在 QQ 里发的记录用本指令定期同步即可。'
+    summary: '支持直接识别剪贴板中复制的菜名/外卖文字或截图，也支持粘贴修改、拍照与相册选图，直连 VPS 估算入账并当场写回 Apple 健康。',
+    pills: ['识别剪贴板文字/截图', '自动写回健康', '剩余预算通知'],
+    detail: '默认置顶「识别剪贴板内容」，复制文字或截图后点一下即可在 VPS 入账、写回 Apple 健康并弹出今日剩余预算；亦可放到主屏幕随时记餐。'
+  },
+  {
+    name: 'health-import-unsynced-to-apple.shortcut',
+    qqFilename: '导入未同步记录到Apple健康.shortcut',
+    title: '导入未同步记录到 Apple 健康',
+    tag: 'ZERO CONFIG · 免配直接导入',
+    featured: false,
+    summary: '无需填写服务器地址与个人 Token！搭配网页后台「健康监看」生成未同步数据包，可一键唤起或从剪贴板按原日期批量写回 Apple 健康。',
+    pills: ['免填服务器 / Token', '支持饮食与体重体脂', '一键唤起 / 剪贴板'],
+    detail: '导入后无需配置任何参数；在健康监看后台生成「未同步数据包」并点一键唤起（或复制 JSON 后直接运行）即可按原记录时间补写。'
   }
 ];
 
@@ -127,7 +138,7 @@ function renderPage({ publicUrl = '' } = {}) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#f6f7f2">
-  <meta name="description" content="一键安装 QQ Bot 健康饮食管家所需的 Apple 快捷指令：桌面一键记一餐、Apple 健康与 Bot 双向同步。">
+  <meta name="description" content="一键安装 QQ Bot 健康饮食管家所需的 Apple 快捷指令：将 VPS 端记录的饮食与体征数据单向同步写入 Apple 健康。">
   <title>Apple 健康快捷指令安装中心 · 健康饮食管家</title>
   <link rel="stylesheet" href="/tools/health/health.css">
 </head>
@@ -138,12 +149,13 @@ function renderPage({ publicUrl = '' } = {}) {
       <span class="brand-mark" aria-hidden="true">
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-4.5-9-9.2C1.4 8 3.8 4.5 7.4 4.5c2 0 3.7 1 4.6 2.5.9-1.5 2.6-2.5 4.6-2.5C20.2 4.5 22.6 8 21 11.8 19 16.5 12 21 12 21Z"/></svg>
       </span>
-      <span>健康快捷指令中心<small>APPLE HEALTH × QQ BOT</small></span>
+      <span>健康快捷指令中心<small>APPLE HEALTH × WATCH</small></span>
     </a>
     <nav aria-label="页面导航">
       <a href="#shortcuts">一键安装</a>
       <a href="#steps">三步配置</a>
       <a href="#faq">常见问题</a>
+      <a href="/health-monitor/">健康监看后台 ↗</a>
     </nav>
     <span class="version"><span class="dot"></span>v${VERSION}</span>
   </div>
@@ -152,9 +164,9 @@ function renderPage({ publicUrl = '' } = {}) {
 <main>
   <section class="hero container">
     <div>
-      <p class="eyebrow"><span class="dot"></span>Apple 官方签名 · 无需 macOS 应用 · 剪贴板复制即识别</p>
-      <h1>QQ 领文件，iPhone 点一下，<br><span>复制截图/文字就记一餐。</span></h1>
-      <p class="hero-desc">无需安装任何电脑端或 macOS 应用。直接在 QQ 私聊发 <code>/健康 同步</code>（或在群聊发 <code>/健康 快捷指令</code>），机器人会把 3 个已签名 <code>.shortcut</code> 直接发到你手机；也可在本页用 iPhone Safari 备用下载。装好「桌面一键记一餐」后，默认优先识别手机剪贴板里的文字或食物截图。</p>
+      <p class="eyebrow"><span class="dot"></span>Apple 官方签名 · 无需 macOS 应用 · 饮食写回 &amp; Watch 昨日归档</p>
+      <h1>饮食体征写回 Apple 健康，<br><span>Watch 昨日数据每日自动归档。</span></h1>
+      <p class="hero-desc">无需安装任何电脑端或 macOS 应用。直接在 QQ 私聊发 <code>/健康 同步</code>（或在群聊发 <code>/健康 快捷指令</code>），机器人会把 4 个已签名 <code>.shortcut</code> 直接发到你手机（含每日 12:00 定时上传 Apple Watch 昨日核心健康数据的指令）；也可在本页用 iPhone Safari 备用下载。</p>
     </div>
     <div class="server-box">
       <p class="server-box-kicker">STEP 0 / 先复制你的服务器地址</p>
@@ -174,7 +186,7 @@ function renderPage({ publicUrl = '' } = {}) {
         <p class="section-kicker">01 / ONE-TAP INSTALL</p>
         <h2>选择需要安装的快捷指令</h2>
       </div>
-      <p>推荐 3 个全部添加，日常主要点第一个桌面记餐图标即可</p>
+      <p>前 3 个联网指令按弹窗填入服务器地址与个人 Token，第 4 个免配置即可导入未同步数据包</p>
     </div>
     <div class="download-grid">${cardsHtml}</div>
   </section>
@@ -185,23 +197,22 @@ function renderPage({ publicUrl = '' } = {}) {
         <p class="section-kicker">02 / SETUP GUIDE</p>
         <h2>iPhone 安装与权限只需 3 步</h2>
       </div>
-      <p>全程在苹果系统「快捷指令」App 内完成</p>
     </div>
     <div class="steps-grid">
       <article class="step-card">
         <p class="step-num">STEP 01</p>
         <h3>QQ 直接收文件或复制地址</h3>
-        <p>推荐在 QQ 私聊机器人发 <code>/健康 同步</code>，Bot 会把 3 个 <code>.shortcut</code> 文件、服务器地址和个人 Token 一并发给你；若从本页 Safari 下载，先点上方「复制服务器地址」再发 <code>/健康 同步</code> 拷 Token。</p>
+        <p>推荐在 QQ 私聊机器人发 <code>/健康 同步</code>，Bot 会把 4 个 <code>.shortcut</code> 文件、服务器地址和个人 Token 一并发给你；若从本页 Safari 下载，先点上方「复制服务器地址」再发 <code>/健康 同步</code> 拷 Token。</p>
       </article>
       <article class="step-card">
         <p class="step-num">STEP 02</p>
-        <h3>打开文件并在弹窗粘入配置</h3>
-        <p>在 iPhone QQ 点开文件选择「用其他应用打开 → 快捷指令」（或 Safari 下载后点开），点「设置此快捷指令」，依次粘入服务器地址和个人 Token。</p>
+        <h3>导入快捷指令并授权</h3>
+        <p>在快捷指令 App 导入文件。联网指令按提示粘贴服务器地址和个人 Token。解锁并手动运行一次 Apple Watch 上传指令，完成首次授权。</p>
       </article>
       <article class="step-card">
         <p class="step-num">STEP 03</p>
-        <h3>复制即识别 &amp; 放上桌面</h3>
-        <p>把「桌面一键记一餐」添加到主屏幕。以后看到外卖清单或美食截图先「复制/拷贝」，点一下快捷指令，第一项就会自动识别剪贴板内容并入账。</p>
+        <h3>配置 12:00 定时自动化</h3>
+        <p>在「快捷指令 → 自动化 → 特定时间」为「上传昨日 Apple Watch 健康」设定<b>每天 12:00 · 立即运行（关闭运行前询问）</b>；同时可为「Bot 记餐写回 Apple 健康」设每日定时写回。</p>
       </article>
     </div>
   </section>
@@ -227,12 +238,20 @@ function renderPage({ publicUrl = '' } = {}) {
         <p>可以。在「快捷指令」App 里点开对应指令右上角「…」，把最顶部两个「文本」动作里的内容分别改成你的服务器地址（注意保留正确的 <code>http://</code> 或 <code>https://</code>）和个人同步 Token 即可，无需重装。</p>
       </details>
       <details>
-        <summary>需要设置 iPhone 自动后台同步健康数据吗？</summary>
-        <p>强烈建议为「同步 Apple 健康到 Bot」添加 2～3 个个人自动化（如每天 11:15、17:15、22:00 选择「立即运行」并关闭「运行时通知」）。这样 Bot 在午/晚饭前推送前就会拿到你当天的最新活动消耗并自动重算预算。</p>
+        <summary>需要设置 iPhone 自动定时把 VPS 数据同步到 Apple 健康吗？</summary>
+        <p>推荐为「Bot 记餐写回 Apple 健康」添加 1～3 个个人自动化（如每天 13:00、19:30、22:30 选择「立即运行」并关闭「运行时通知」）。它只把 VPS 端待同步的饮食热量、三大营养素及体重/体脂按原记录时间单向写入 Apple 健康，不会读取或上传 Apple 健康里的任何数据。</p>
+      </details>
+      <details>
+        <summary>提示「正尝试共享多个健康项目，这不受允许」怎么办？</summary>
+        <p>请导入新版后解锁手动运行。若通知提示某项时间窗无法缩小，而你需要补传完整原始样本，可先在 iPhone 打开「${WATCH_SHARING_SETTINGS}」，再把快捷指令顶部第 4 个文本改成「完整」重跑。</p>
+      </details>
+      <details>
+        <summary>「上传昨日 Apple Watch 健康」在 12:00 锁屏时自动运行没读到数据怎么办？</summary>
+        <p>iOS 在锁屏状态下会加密保护 Apple 健康数据库，定时自动化启动时可能暂时无法读取健康样本。此时指令会发送一条提醒通知（不会泄露 Token）；你解锁手机后点一下该指令即可同日幂等补传，也可以额外加一条「打开常用 App / 连上家中 Wi-Fi 时立即运行」的无交互补传自动化。</p>
       </details>
       <details>
         <summary>我的个人 Token 会不会泄露给服务器上的其他人？</summary>
-        <p>不会。3 个 <code>.shortcut</code> 安装包均为空白模板（只含签名后的指令逻辑，不含任何密钥或私人地址）；Token 只通过 Apple 原生「导入提问」保存在你自己的 iPhone 本地。如果怀疑泄露，在 QQ 私聊发送 <code>/健康 同步 重置</code> 即可立刻作废旧 Token。</p>
+        <p>不会。4 个 <code>.shortcut</code> 安装包均为空白模板（只含签名后的指令逻辑，不含任何密钥或私人地址）；Token 只通过 Apple 原生「导入提问」保存在你自己的 iPhone 本地。如果怀疑泄露，在 QQ 私聊发送 <code>/健康 同步 重置</code> 即可立刻作废旧 Token。</p>
       </details>
     </div>
   </section>
@@ -305,7 +324,9 @@ export function healthToolResponse(path, method, { publicUrl = '' } = {}) {
     if (!bytes) return json(503, { error: '快捷指令安装包尚未生成，请联系管理员' });
     body = bytes;
     contentType = 'application/octet-stream';
-    extraHeaders['Content-Disposition'] = `attachment; filename="${item.name}"`;
+    const unicodeFilename = encodeURIComponent(item.qqFilename || item.name)
+      .replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+    extraHeaders['Content-Disposition'] = `attachment; filename="${item.name}"; filename*=UTF-8''${unicodeFilename}`;
   } else if (path === '/tools/health/') {
     body = Buffer.from(renderPage({ publicUrl }));
     contentType = 'text/html; charset=utf-8';

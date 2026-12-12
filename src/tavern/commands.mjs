@@ -2,45 +2,46 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { groupRule, privateAllowed } from '../bot.mjs';
 import { DocumentGenerator, runDocumentWorker } from '../documents.mjs';
-import { messageSegments } from '../images.mjs';
+import { extractCommandText } from '../images.mjs';
+import { onebotFailureInfo } from '../onebot-errors.mjs';
 import { TavernHelpImage } from './help-image.mjs';
 import { PromptAssembler } from './prompt-assembler.mjs';
 import { EMOTION_METRICS, matchEmotionTriggers, emotionScopeKey } from './emotions.mjs';
 
 const qq = value => /^\d{5,20}$/.test(String(value));
 
-export function parseTavernCommand(event) {
-  const segments = messageSegments(event.message);
-  if (segments.some(s => s.type === 'at' && ![String(event.self_id), ''].includes(String(s.data?.qq || '')) || !['text', 'at', 'reply'].includes(s.type))) return null;
-  const text = segments.filter(s => s.type === 'text').map(s => s.data?.text || '').join('').trim();
+function parseTavernInternal(event) {
+  const extracted = extractCommandText(event?.message, event?.self_id, { allowMedia: false, allowAtOther: false });
+  if (!extracted) return null;
+  const text = extracted.text;
 
   // 匹配 /酒馆, /tavern 快捷指令（必须携带 / 或 # 前缀，避免误拦截普通群聊）
   const tavernMatch = /^[/#](?:酒馆|tavern)(?:\s+([\s\S]*))?$/i.exec(text);
   if (tavernMatch) {
     const arg = (tavernMatch[1] || '').trim();
-    if (!arg || /^(?:help|帮助)$/i.test(arg)) return { type: 'help' };
-    if (/^(?:doc|文档)$/i.test(arg)) return { type: 'doc' };
-    if (/^(?:undo|撤回)$/i.test(arg)) return { type: 'undo' };
-    if (/^(?:retry|重试)$/i.test(arg)) return { type: 'retry' };
-    if (/^(?:状态|情绪|档案|status|emotion)$/i.test(arg)) return { type: 'status' };
-    if (/^(?:羁绊榜|好感榜|leaderboard|rank)$/i.test(arg)) return { type: 'leaderboard' };
+    if (!arg || /^(?:help|帮助)$/i.test(arg)) return { type: 'help', explicitTavern: true };
+    if (/^(?:doc|文档)$/i.test(arg)) return { type: 'doc', explicitTavern: true };
+    if (/^(?:undo|撤回)$/i.test(arg)) return { type: 'undo', explicitTavern: true };
+    if (/^(?:retry|重试)$/i.test(arg)) return { type: 'retry', explicitTavern: true };
+    if (/^(?:状态|情绪|档案|status|emotion)$/i.test(arg)) return { type: 'status', explicitTavern: true };
+    if (/^(?:羁绊榜|好感榜|leaderboard|rank)$/i.test(arg)) return { type: 'leaderboard', explicitTavern: true };
     const subFeed = /^(?:投喂|feed)(?:\s+([\s\S]+))?$/i.exec(arg);
-    if (subFeed) return { type: 'feed', item: (subFeed[1] || '').trim() };
+    if (subFeed) return { type: 'feed', item: (subFeed[1] || '').trim(), explicitTavern: true };
     const subTheater = /^(?:剧场|小剧场|theater)(?:\s+([\s\S]+))?$/i.exec(arg);
-    if (subTheater) return { type: 'theater', arg: (subTheater[1] || '').trim() };
+    if (subTheater) return { type: 'theater', arg: (subTheater[1] || '').trim(), explicitTavern: true };
     const subOoc = /^ooc(?:\s+([\s\S]*))?$/i.exec(arg);
     if (subOoc) {
       const instruction = (subOoc[1] || '').trim();
-      if (!instruction || /^(?:clear|清除|off|关闭)$/i.test(instruction)) return { type: 'oocClear' };
-      return { type: 'ooc', instruction };
+      if (!instruction || /^(?:clear|清除|off|关闭)$/i.test(instruction)) return { type: 'oocClear', explicitTavern: true };
+      return { type: 'ooc', instruction, explicitTavern: true };
     }
-    return { type: 'char', arg };
+    return { type: 'char', arg, explicitTavern: true };
   }
 
   // 匹配 /char, /角色, /undo, /撤回, /retry, /重试, /ooc, /情绪, /羁绊榜, /投喂, /剧场
   const charMatch = /^[/#](?:char|角色)(?:\s+([\s\S]*))?$/i.exec(text);
   if (charMatch) {
-    return { type: 'char', arg: (charMatch[1] || '').trim() };
+    return { type: 'char', arg: (charMatch[1] || '').trim(), explicitTavern: true };
   }
   if (/^[/#](?:undo|撤回)$/i.test(text)) {
     return { type: 'undo' };
@@ -70,6 +71,13 @@ export function parseTavernCommand(event) {
     return { type: 'theater', arg: (theaterMatch[1] || '').trim() };
   }
   return null;
+}
+
+export function parseTavernCommand(event) {
+  const parsed = parseTavernInternal(event);
+  if (!parsed) return null;
+  const { explicitTavern, ...rest } = parsed;
+  return rest;
 }
 
 export class TavernCommands {
@@ -106,38 +114,51 @@ export class TavernCommands {
   async reply(event, text, imageBuffer = null) {
     if (!this.canSend(event, { requireTavernEnabled: false })) return;
     const isGroup = event.message_type === 'group';
+    const hasImage = Boolean(imageBuffer && Buffer.isBuffer(imageBuffer));
     const message = [];
     if (isGroup) {
       message.push({ type: 'at', data: { qq: String(event.user_id) } });
       message.push({ type: 'text', data: { text: ' ' } });
     }
-    if (imageBuffer && Buffer.isBuffer(imageBuffer)) {
+    if (hasImage) {
       message.push({ type: 'image', data: { file: `base64://${imageBuffer.toString('base64')}` } });
     }
     if (text) {
       message.push({ type: 'text', data: { text } });
     }
 
-    await this.onebot(isGroup ? 'send_group_msg' : 'send_private_msg', {
-      ...(isGroup ? { group_id: event.group_id } : { user_id: event.user_id }),
-      message
-    });
+    try {
+      await this.onebot(isGroup ? 'send_group_msg' : 'send_private_msg', {
+        ...(isGroup ? { group_id: event.group_id } : { user_id: event.user_id }),
+        message
+      }, this.store.config, hasImage ? 120 : 30);
+    } catch (error) {
+      if (!hasImage || error?.qqSessionInvalid || onebotFailureInfo(error).kind === 'auth') throw error;
+      const fallbackText = text || '（图片生成或发送失败，请稍后重试）';
+      await this.onebot(isGroup ? 'send_group_msg' : 'send_private_msg', {
+        ...(isGroup ? { group_id: event.group_id } : { user_id: event.user_id }),
+        message: [
+          ...(isGroup ? [{ type: 'at', data: { qq: String(event.user_id) } }, { type: 'text', data: { text: ' ' } }] : []),
+          { type: 'text', data: { text: fallbackText } }
+        ]
+      }, this.store.config, 30);
+    }
   }
 
   receive(event) {
-    const cmd = parseTavernCommand(event);
+    const cmd = parseTavernInternal(event);
     if (!cmd) return null;
 
     const isGroup = event.message_type === 'group';
     const config = this.store.config;
     const tavernEnabled = this.manager?.state?.enabled !== false;
-    // 酒馆关闭时不接管通用/模糊指令（如 /undo、/retry、/ooc），仅针对显式 /酒馆 或 /char 给出关闭提示。
-    if (!tavernEnabled && !['help', 'doc', 'char'].includes(cmd.type)) {
+    // 酒馆关闭时不接管无 /酒馆 前缀的通用/模糊指令（如 /undo、/retry、/ooc），仅针对显式 /酒馆 或 /char 给出关闭提示。
+    if (!tavernEnabled && !['help', 'doc', 'char'].includes(cmd.type) && !cmd.explicitTavern) {
       return null;
     }
 
     if (event.post_type !== 'message' || !['group', 'private'].includes(event.message_type) || !qq(event.self_id) || !qq(event.user_id)
-      || String(event.user_id) === String(event.self_id) || config.botId && String(event.self_id) !== config.botId || event.message_id == null
+      || String(event.user_id) === String(event.self_id) || event.message_id == null
       || isGroup && !qq(event.group_id) || !this.canSend(event, { requireTavernEnabled: false })) {
       return { ignored: 'tavern_unauthorized' };
     }
@@ -153,8 +174,10 @@ export class TavernCommands {
     const job = (!tavernEnabled
       ? this.reply(event, '酒馆角色扮演模式当前未启用，请联系管理员在管理后台开启。')
       : this.handle(event, cmd))
-      .catch(error => {
+      .catch(async error => {
         this.log('warn', `酒馆指令处理异常: ${error.message}`, { source: 'tavern' });
+        if (error?.qqSessionInvalid || onebotFailureInfo(error).kind === 'auth') return;
+        await this.reply(event, `酒馆指令处理失败：${error.message || '请稍后重试'}`).catch(() => {});
       })
       .finally(() => this.jobs.delete(job));
     this.jobs.add(job);

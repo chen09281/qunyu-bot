@@ -240,15 +240,20 @@ export async function downloadFeedXml(value, options = {}) {
 }
 // This entry point is used only with rsshubRequest's server-configured endpoint.
 export async function downloadRsshubXml(value, options = {}) {
-  return readFeedXml(value, options);
+  return readFeedXml(value, options, true);
 }
-async function readFeedXml(value, options) {
+async function readFeedXml(value, options, includeCache = false) {
   let result;
   try { result = await downloadPublicResource(value, { ...options, limit: 2 * 1024 * 1024,
     accept: 'application/atom+xml,application/rss+xml,application/xml,text/xml;q=0.9' }); }
   catch (error) { throw Object.assign(new Error('订阅源读取失败，请检查网络、源地址或 RSSHub 服务'), { code: error.code, statusCode: error.statusCode }); }
-  if (/^(?:text\/html|application\/xhtml\+xml)/i.test(result.headers['content-type'] || '')) throw Object.assign(new Error('订阅源返回了网页，需要 RSS 或 Atom 地址'), { code: 'FEED_HTML' });
-  return { xml: result.buffer.toString('utf8'), url: result.url };
+  if (/^(?:text\/html|application\/xhtml\+xml)/i.test(result.headers['content-type'] || '')) throw Object.assign(new Error('订阅源返回了网页，需要 RSS 或 Atom 地址'), { code: 'FEED_HTML', statusCode: 200 });
+  const feed = { xml: result.buffer.toString('utf8'), url: result.url };
+  if (includeCache) {
+    feed.cacheAgeSeconds = /^\d+$/.test(result.headers.age || '') ? Number(result.headers.age) : 0;
+    feed.stale = /(?:^|,\s*)11[01]\s/.test(result.headers.warning || '');
+  }
+  return feed;
 }
 
 export async function downloadPublicJson(value, options = {}) {

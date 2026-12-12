@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { groupRule, privateAllowed } from '../bot.mjs';
-import { messageSegments } from '../images.mjs';
+import { extractCommandText } from '../images.mjs';
 import { DocumentGenerator, runDocumentWorker } from '../documents.mjs';
 import { plainText, resolveSubscriptionSource, sourceTypes } from './feeds.mjs';
 import { SubscriptionHelpImage } from './help-image.mjs';
@@ -9,10 +9,9 @@ import { games } from './games.mjs';
 const qq = value => /^\d{5,20}$/.test(String(value));
 
 export function subscriptionCommand(event) {
-  const segments = messageSegments(event.message);
-  if (segments.some(s => s.type === 'at' && ![String(event.self_id), ''].includes(String(s.data?.qq || '')) || !['text', 'at', 'reply'].includes(s.type))) return null;
-  const text = segments.filter(s => s.type === 'text').map(s => s.data?.text || '').join('');
-  return /^\s*[/#]?订阅(?=$|\s)([\s\S]*)$/.exec(text)?.[1].trim() ?? null;
+  const extracted = extractCommandText(event?.message, event?.self_id, { allowMedia: false, allowAtOther: false });
+  if (!extracted) return null;
+  return /^\s*[/#]?订阅(?=$|\s)([\s\S]*)$/.exec(extracted.text)?.[1].trim() ?? null;
 }
 
 export class SubscriptionCommands {
@@ -39,7 +38,7 @@ export class SubscriptionCommands {
     if (command === null) return null;
     const group = event.message_type === 'group', config = this.store.config;
     if (event.post_type !== 'message' || !['group', 'private'].includes(event.message_type) || !qq(event.self_id) || !qq(event.user_id)
-      || String(event.user_id) === String(event.self_id) || config.botId && String(event.self_id) !== config.botId || event.message_id == null
+      || String(event.user_id) === String(event.self_id) || event.message_id == null
       || group && !qq(event.group_id) || !this.canSend(event)) return { ignored: 'subscription_unauthorized' };
     const now = this.now(), key = group ? `group:${event.group_id}` : `private:${event.user_id}`;
     const id = `${event.self_id}:${key}:${event.message_id}`;

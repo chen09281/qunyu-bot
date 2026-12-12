@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -125,7 +125,7 @@ async function launchChrome(profileDir) {
   };
 }
 
-test('真实 Headless 浏览器端到端冒烟：建号、路由切换、聊天清理、TOTP 启用与两步登录、CSP 零违规', {
+test('真实 Headless 浏览器端到端冒烟：建号、路由切换、聊天清理、两步登录、工作空间账户与权限', {
   skip: !built ? '需要先运行 npm run build' : (!chromeExecutable ? '本机未安装 Chrome / Chromium' : false)
 }, async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'qqbot-e2e-data-'));
@@ -167,6 +167,7 @@ test('真实 Headless 浏览器端到端冒烟：建号、路由切换、聊天�
   try {
     await cdp.call('Page.navigate', { url: `${baseUrl}/` });
     await cdp.waitFor(`!!document.querySelector('#setup-username')`);
+    await cdp.evalJs(fillInput('#setup-code', readFileSync(join(dataDir, 'admin-setup-code.txt'), 'utf8').trim()));
     await cdp.evalJs(fillInput('#setup-username', 'admin'));
     await cdp.evalJs(fillInput('#setup-password', 'StrongPass123!'));
     await cdp.evalJs(fillInput('#setup-confirm', 'StrongPass123!'));
@@ -253,6 +254,138 @@ test('真实 Headless 浏览器端到端冒烟：建号、路由切换、聊天�
     await cdp.evalJs(`Array.from(document.querySelectorAll('.nav-item')).find(b => b.textContent.includes('概览')).click()`);
     await cdp.waitFor(`!!document.querySelector('#page-overview')`);
 
+    await cdp.evalJs(`Array.from(document.querySelectorAll('.nav-item')).find(b => b.textContent.includes('账户管理')).click()`);
+    await cdp.waitFor(`document.querySelector('#page-accounts')?.textContent.includes('admin')`);
+    const accountPassword = 'MemberPass123!';
+    async function createMember(username, roleValue = '') {
+      await cdp.evalJs(fillInput('#workspace-username', username));
+      await cdp.evalJs(fillInput('#workspace-password', accountPassword));
+      if (roleValue) {
+        await cdp.evalJs(`(() => { const el = document.querySelector('#workspace-role');
+          el.value = ${JSON.stringify(roleValue)}; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      }
+      await cdp.evalJs(`document.querySelector('#page-accounts form button[type="submit"]').click()`);
+      await cdp.waitFor(`Array.from(document.querySelectorAll('#page-accounts .account-row')).some(row => row.textContent.includes(${JSON.stringify(username)}))`);
+    }
+    await createMember('viewer_browser');
+    await createMember('operator_browser');
+    await cdp.evalJs(`Array.from(document.querySelectorAll('#page-accounts .account-row')).find(row => row.textContent.includes('operator_browser')).querySelector('button').click()`);
+    await cdp.evalJs(`(() => { const el = document.querySelector('#workspace-role');
+      el.value = 'operator'; el.dispatchEvent(new Event('change', { bubbles: true }));
+      document.querySelector('#page-accounts form button[type="submit"]').click(); })()`);
+    await cdp.waitFor(`Array.from(document.querySelectorAll('#page-accounts .account-row')).find(row => row.textContent.includes('operator_browser'))?.textContent.includes('运营员')`);
+    await createMember('maintainer_browser', 'maintainer');
+    await createMember('admin_browser', 'admin');
+
+    async function loginMember(username) {
+      await cdp.evalJs(`document.querySelector('#logout').click()`);
+      await cdp.waitFor(`!!document.querySelector('#login-username')`);
+      await cdp.evalJs(`if (location.hash && location.hash !== '#overview') location.hash = '#overview'`);
+      await cdp.evalJs(fillInput('#login-username', username));
+      await cdp.evalJs(fillInput('#login-password', accountPassword));
+      await cdp.evalJs(`document.querySelector('#login-form button[type="submit"]').click()`);
+      await cdp.waitFor(`!!document.querySelector('#page-workspace-overview')`);
+      assert.equal(await cdp.evalJs(`!!document.querySelector('a[href="/health-monitor/"]')`), false);
+    }
+    await loginMember('operator_browser');
+    assert.equal(await cdp.evalJs(`!!document.querySelector('.connection-pill')`), false);
+    await cdp.evalJs(`location.hash = '#operation'`);
+    await cdp.waitFor(`!!document.querySelector('#page-workspace-operation .limited-status button')`);
+    await cdp.evalJs(`document.querySelector('#page-workspace-operation .limited-status button').click()`);
+    await cdp.waitFor(`!!document.querySelector('.confirm-actions .primary')`);
+    await cdp.evalJs(`document.querySelector('.confirm-actions .primary').click()`);
+    await cdp.waitFor(`document.querySelector('#page-workspace-operation .limited-status')?.textContent.includes('已启用')`);
+    assert.equal(app.store.config.enabled, true);
+
+    await loginMember('maintainer_browser');
+    assert.equal(await cdp.evalJs(`!!document.querySelector('.connection-pill')`), true);
+    await cdp.evalJs(`location.hash = '#connection'`);
+    await cdp.waitFor(`!!document.querySelector('#page-connection .napcat-panel')`);
+    assert.equal(await cdp.evalJs(`!!document.querySelector('#connection-form, #napcat-qq-logout')`), false);
+    await cdp.evalJs(`location.hash = '#plugins/health-planner'`);
+    await cdp.waitFor(`location.hash === '#overview' && !!document.querySelector('#page-workspace-overview')`);
+
+    await loginMember('admin_browser');
+    assert.equal(await cdp.evalJs(`!!document.querySelector('.connection-pill')`), false);
+    await cdp.evalJs(`location.hash = '#whitelist'`);
+    await cdp.waitFor(`!!document.querySelector('#page-whitelist')`);
+    assert.equal(await cdp.evalJs(`document.querySelectorAll('#page-whitelist .whitelist-tabs button').length`), 1);
+    await cdp.evalJs(`location.hash = '#plugins'`);
+    await cdp.waitFor(`!!document.querySelector('#page-plugins')`);
+    assert.equal(await cdp.evalJs(`!!document.querySelector('#health-planner-plugin-title, #checkin-plugin-title, #links-plugin-title')`), false);
+    await cdp.evalJs(`location.hash = '#plugins/health-planner'`);
+    await cdp.waitFor(`location.hash === '#plugins' && !!document.querySelector('#page-plugins')`);
+    await cdp.evalJs(`location.hash = '#tavern'`);
+    await cdp.waitFor(`!!document.querySelector('.tavern-panel')`);
+    assert.equal(await cdp.evalJs(`document.querySelector('.tavern-panel')?.textContent.includes('私聊专属角色绑定')`), false);
+
+    await loginMember('viewer_browser');
+    assert.equal(await cdp.evalJs(`Array.from(document.querySelectorAll('nav .nav-item')).length`), 1);
+    for (const restrictedPage of ['#operation', '#accounts', '#plugins/health-planner']) {
+      await cdp.evalJs(`location.hash = ${JSON.stringify(restrictedPage)}`);
+      await cdp.waitFor(`location.hash === '#overview' && !!document.querySelector('#page-workspace-overview')`);
+    }
+    await cdp.evalJs(`location.hash = '#my-account'`);
+    await cdp.waitFor(`document.querySelector('.content h1')?.textContent.includes('我的账号')`);
+
+    // 成员在我的账号页修改密码并使用新密码重新登录
+    const newMemberPassword = 'MemberPass456!';
+    await cdp.evalJs(fillInput('#page-my-account input[autocomplete="current-password"]', accountPassword));
+    await cdp.evalJs(fillInput('#page-my-account input[autocomplete="new-password"]', newMemberPassword));
+    await cdp.evalJs(`const inputs = document.querySelectorAll('#page-my-account input[autocomplete="new-password"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(inputs[1], ${JSON.stringify(newMemberPassword)});
+      inputs[1].dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#page-my-account form button[type="submit"]').click();`);
+    await cdp.waitFor(`!!document.querySelector('#login-username')`);
+    await cdp.evalJs(fillInput('#login-username', 'viewer_browser'));
+    await cdp.evalJs(fillInput('#login-password', newMemberPassword));
+    await cdp.evalJs(`document.querySelector('#login-form button[type="submit"]').click()`);
+    await cdp.waitFor(`!!document.querySelector('#page-my-account')`);
+    await cdp.evalJs(`document.querySelector('#page-my-account .page-heading button').click()`);
+    await cdp.waitFor(`!!document.querySelector('#page-workspace-overview')`);
+
+    // 主账户回到账户管理，执行筛选、停用与永久删除
+    await cdp.evalJs(`document.querySelector('#logout').click()`);
+    await cdp.waitFor(`!!document.querySelector('#login-username')`);
+    await cdp.evalJs(fillInput('#login-username', 'admin'));
+    await cdp.evalJs(fillInput('#login-password', 'StrongPass123!'));
+    await cdp.evalJs(`document.querySelector('#login-form button[type="submit"]').click()`);
+    await cdp.waitFor(`!!document.querySelector('#login-totp')`);
+    await cdp.evalJs(fillInput('#login-totp', totpCode(secret)));
+    await cdp.evalJs(`document.querySelector('#login-form button[type="submit"]').click()`);
+    await cdp.waitFor(`!!document.querySelector('#app-view')`);
+    // 模拟另一台设备保持 viewer_browser 在线会话
+    const peerLogin = await fetch(`${baseUrl}/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Admin-Request': '1' },
+      body: JSON.stringify({ username: 'viewer_browser', password: newMemberPassword, rememberMe: false })
+    });
+    assert.equal(peerLogin.status, 200);
+    const peerCookie = peerLogin.headers.get('set-cookie').split(';')[0];
+
+    await cdp.evalJs(`Array.from(document.querySelectorAll('.nav-item')).find(b => b.textContent.includes('账户管理')).click()`);
+    await cdp.waitFor(`!!document.querySelector('#page-accounts .account-row')`);
+
+    await cdp.evalJs(fillInput('#page-accounts input[type="search"]', 'viewer_browser'));
+    await cdp.waitFor(`document.querySelectorAll('#page-accounts .account-row').length === 1 && document.querySelector('#page-accounts .account-row').textContent.includes('1 个在线会话')`);
+
+    await cdp.evalJs(`Array.from(document.querySelector('#page-accounts .account-row').querySelectorAll('button')).find(b => b.textContent.trim() === '强制下线').click()`);
+    await cdp.waitFor(`!!document.querySelector('.confirm-actions .primary')`);
+    await cdp.evalJs(`document.querySelector('.confirm-actions .primary').click()`);
+    await cdp.waitFor(`document.querySelector('#page-accounts .account-notice')?.textContent.includes('已强制下线')`);
+    assert.equal((await fetch(`${baseUrl}/api/session`, { headers: { Cookie: peerCookie } })).status, 401);
+
+    await cdp.evalJs(`Array.from(document.querySelector('#page-accounts .account-row').querySelectorAll('button')).find(b => b.textContent.trim() === '停用').click()`);
+    await cdp.waitFor(`!!document.querySelector('.confirm-actions .primary')`);
+    await cdp.evalJs(`document.querySelector('.confirm-actions .primary').click()`);
+    await cdp.waitFor(`document.querySelector('#page-accounts .account-row')?.textContent.includes('已停用')`);
+
+    await cdp.evalJs(`Array.from(document.querySelector('#page-accounts .account-row').querySelectorAll('button')).find(b => b.textContent.trim() === '删除').click()`);
+    await cdp.waitFor(`!!document.querySelector('.confirm-actions .primary')`);
+    await cdp.evalJs(`document.querySelector('.confirm-actions .primary').click()`);
+    await cdp.waitFor(`document.querySelectorAll('#page-accounts .account-row').length === 0`);
+
     const cspViolations = await cdp.evalJs(`window.__cspViolations`);
     assert.deepEqual(cspViolations, []);
     assert.deepEqual(cdp.errors, []);
@@ -261,5 +394,120 @@ test('真实 Headless 浏览器端到端冒烟：建号、路由切换、聊天�
     await new Promise(resolve => { app.server.close(resolve); app.server.closeAllConnections(); });
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(profileDir, { recursive: true, force: true });
+  }
+});
+
+test('健康监看从上传接口显示最新手表记录，支持高频采样展开、刷新保留日期及用户隔离', {
+  skip: !chromeExecutable && '需要 Chrome / Chromium'
+}, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-watch-page-'));
+  const app = await createApplication({
+    dataDir: join(dir, 'data'), initialPassword: 'watch-page-test',
+    healthPlannerAutoStart: false, scheduledChatAutoStart: false, checkinAutoStart: false,
+    subscriptionAutoStart: false, bilibiliAutoStart: false, douyinAutoStart: false,
+    operationsAutoStart: false, serverStatusAutoStart: false
+  });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    app.bot.close();
+    await new Promise(resolve => { app.server.close(resolve); app.server.closeAllConnections(); });
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const base = 'http://127.0.0.1:' + app.server.address().port;
+  const owner = app.healthPlannerStore.ensureUser('41001', { userName: '手表测试用户' });
+  app.healthPlannerStore.ensureUser('41002', { userName: '尚未上传的用户' });
+  const heartRates = Array.from({ length: 95 }, (_, index) => {
+    const startMs = Date.parse('2026-03-08T07:00:00+08:00') + index * 60_000;
+    const iso = new Date(startMs).toISOString();
+    return { start: iso, end: iso, value: 62 + (index % 25), source: 'Demo Watch' };
+  });
+  const day08Payload = {
+    schemaVersion: 1,
+    date: '2026-03-08',
+    timeZone: 'Asia/Shanghai',
+    collectedAt: '2026-03-08T09:00:00+08:00',
+    metrics: {
+      stepCount: { unit: 'count', samples: [{ start: '2026-03-08T07:15:00+08:00', end: '2026-03-08T07:15:00+08:00', value: 845, source: 'Demo Watch' }] },
+      heartRate: { unit: 'bpm', samples: heartRates }
+    },
+    sleep: [
+      { stage: 'asleepDeep', start: '2026-03-07T23:30:00+08:00', end: '2026-03-08T01:00:00+08:00', source: 'Demo Watch' },
+      { stage: 'asleepCore', start: '2026-03-08T01:00:00+08:00', end: '2026-03-08T04:30:00+08:00', source: 'Demo Watch' }
+    ],
+    workouts: [
+      { type: 'Running', start: '2026-03-08T07:30:00+08:00', end: '2026-03-08T08:00:00+08:00', durationMin: 30, distanceKm: 5.2, activeEnergyKcal: 310, source: 'Demo Watch' }
+    ]
+  };
+  const day09Payload = {
+    schemaVersion: 1,
+    date: '2026-03-09',
+    timeZone: 'Asia/Shanghai',
+    collectedAt: '2026-03-09T07:15:00+08:00',
+    metrics: {
+      stepCount: { unit: 'count', samples: [{ start: '2026-03-09T07:15:00+08:00', end: '2026-03-09T07:15:00+08:00', value: 957, source: 'Demo Watch' }] }
+    }
+  };
+  for (const payload of [day08Payload, day09Payload]) {
+    const response = await fetch(base + '/bridge/health/watch-day', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + owner.syncToken },
+      body: JSON.stringify(payload)
+    });
+    assert.equal(response.status, 200);
+  }
+  const login = await fetch(base + '/api/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-request': '1' },
+    body: JSON.stringify({ username: 'admin', password: 'watch-page-test' })
+  });
+  assert.equal(login.status, 200);
+  const [name, value] = login.headers.get('set-cookie').split(';')[0].split('=');
+  const browser = await launchChrome(join(dir, 'browser'));
+  try {
+    const { cdp } = browser;
+    await cdp.call('Network.setCookie', { name, value, url: base, httpOnly: true });
+    await cdp.call('Page.navigate', { url: base + '/health-monitor/' });
+    const content = "document.querySelector('#watch-content')?.innerText";
+    await cdp.waitFor(content + "?.includes('957')");
+    assert.match(await cdp.evalJs(content), /步数/);
+
+    // 切换至历史日期 2026-03-08，检查中文单位、睡眠分期、训练汇总与 95 条心率采样展开分页
+    await cdp.evalJs(`const date = document.querySelector('#watch-date');
+      date.value = '2026-03-08'; date.dispatchEvent(new Event('change', { bubbles: true }));`);
+    await cdp.waitFor(content + "?.includes('845')");
+    const day08Text = await cdp.evalJs(content);
+    assert.doesNotMatch(day08Text, /957/);
+    assert.match(day08Text, /次\/分/);
+    assert.match(day08Text, /深度睡眠\s*90\s*分钟/);
+    assert.match(day08Text, /展开采样明细（共 95 条）/);
+
+    // 展开高频心率采样明细，分三步加载完 95 条记录并隐藏分页按钮
+    await cdp.evalJs("Array.from(document.querySelectorAll('.watch-samples summary')).find(el => el.textContent.includes('95 条')).click()");
+    await cdp.waitFor("Array.from(document.querySelectorAll('.watch-samples')).find(el => el.textContent.includes('95 条'))?.querySelectorAll('.watch-sample-list > div').length === 40");
+    assert.equal(await cdp.evalJs("Array.from(document.querySelectorAll('.watch-samples')).find(el => el.textContent.includes('95 条')).querySelector('.watch-more').hidden"), false);
+    await cdp.evalJs("Array.from(document.querySelectorAll('.watch-samples')).find(el => el.textContent.includes('95 条')).querySelector('.watch-more').click()");
+    await cdp.waitFor("Array.from(document.querySelectorAll('.watch-samples')).find(el => el.textContent.includes('95 条')).querySelectorAll('.watch-sample-list > div').length === 80");
+    await cdp.evalJs("Array.from(document.querySelectorAll('.watch-samples')).find(el => el.textContent.includes('95 条')).querySelector('.watch-more').click()");
+    await cdp.waitFor("Array.from(document.querySelectorAll('.watch-samples')).find(el => el.textContent.includes('95 条')).querySelectorAll('.watch-sample-list > div').length === 95");
+    assert.equal(await cdp.evalJs("Array.from(document.querySelectorAll('.watch-samples')).find(el => el.textContent.includes('95 条')).querySelector('.watch-more').hidden"), true);
+
+    // 点击顶部「刷新数据」重新拉取整页，必须保留当前选中的 2026-03-08 而不是跳回最新日期 2026-03-09
+    await cdp.evalJs(`window.__watchReloadToken = 1;
+      document.querySelector('#refresh-button').click();`);
+    await cdp.waitFor("document.querySelector('#watch-status')?.innerText.includes('2026-03-08') && document.querySelector('#watch-content')?.innerText.includes('845')");
+    assert.equal(await cdp.evalJs("document.querySelector('#watch-date').value"), '2026-03-08');
+    assert.doesNotMatch(await cdp.evalJs(content), /957/);
+
+    // 输入一个没有上传记录的日期，应显示清晰空状态
+    await cdp.evalJs(`const custom = document.querySelector('#watch-custom-date');
+      custom.value = '2026-03-01'; custom.dispatchEvent(new Event('change', { bubbles: true }));`);
+    await cdp.waitFor("document.querySelector('#watch-status')?.innerText.includes('2026-03-01') && document.querySelector('#watch-status')?.innerText.includes('尚未上传')");
+    assert.equal(await cdp.evalJs("document.querySelector('#watch-content').children.length"), 0);
+
+    // 切换到另一位尚未上传的用户后清空上一人的数据
+    await cdp.evalJs("Array.from(document.querySelectorAll('#user-list button')).find(b => b.textContent.includes('41002')).click()");
+    await cdp.waitFor("document.querySelector('#watch-status')?.innerText.match(/暂无|尚无|尚未|没有|还未|未上传/) && document.querySelector('#watch-user')?.innerText.includes('41002')");
+    assert.doesNotMatch(await cdp.evalJs(content), /845|957/);
+    assert.deepEqual(await cdp.evalJs('window.__cspViolations'), []);
+  } finally {
+    browser.close();
   }
 });

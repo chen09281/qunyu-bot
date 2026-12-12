@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readdirSync, symlinkSync, truncateSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, symlinkSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -24,7 +24,8 @@ function fixture(t, worker) {
 }
 function writeDocuments(input) {
   const files = input.formats.map(format => `document.${format}`);
-  for (const file of files) writeFileSync(join(input.directory, file), file.endsWith('.docx') ? Buffer.from('PK\x03\x04TEST') : file.endsWith('.pdf') ? '%PDF-1.7\nTEST' : '中文正文');
+  for (const file of files) writeFileSync(join(input.directory, file),
+    file.endsWith('.docx') || file.endsWith('.xlsx') ? Buffer.from('PK\x03\x04TEST') : file.endsWith('.pdf') ? '%PDF-1.7\nTEST' : '中文正文');
   return { files };
 }
 
@@ -37,7 +38,7 @@ test('生成意图支持格式、默认 Word 和上下文导出；普通问答�
   assert.equal(documentPlan('生成一份 Word 文档，说明如何使用机器人').wanted, true);
   for (const prompt of ['如何生成 PDF 文档？', '是否支持 Word 文件？', '不要生成文件，只发文字', '找一张图片', '解释一下这个词']) assert.equal(documentPlan(prompt).wanted, false, prompt);
   assert.equal(documentPlan('发出来', [{ role: 'user', content: '找一张立绘' }]).wanted, false);
-  assert.equal(documentPlan('生成一个 Excel 文件').unsupported, true);
+  assert.equal(documentPlan('生成一个 PPTX 演示文件').unsupported, true);
 });
 
 test('工具只接受完整的文档数据，不允许模型指定路径、脚本或任意工具', () => {
@@ -137,6 +138,61 @@ test('文档生成中暂停或关闭权限，停止上传并清理文件；生�
   }
   const { generator } = fixture(t, (_input, { signal }) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(Error('已取消')))));
   const work = generator.create(spec(), ['txt']); generator.close(); await assert.rejects(work, /已取消/);
+});
+
+test('CSV 与 XLSX 计划、格式上限和 ZIP 签名校验', async t => {
+  assert.deepEqual(documentPlan('把结果导出为 CSV 文件').formats, ['csv']);
+  assert.deepEqual(documentPlan('生成一份 Excel 电子表格').formats, ['xlsx']);
+  assert.deepEqual(documentPlan('把数据整理成表格发给我').formats, ['xlsx']);
+  assert.deepEqual(documentPlan('生成 CSV 和 XLSX 文件').formats, ['csv', 'xlsx']);
+  assert.deepEqual(documentPlan('生成 Word 和 Excel 报告').formats, ['docx', 'xlsx']);
+  assert.deepEqual(documentPlan('发出来', [{ role: 'user', content: '导出为 CSV 文件' }]).formats, ['csv']);
+  assert.equal(documentPlan('生成一份 HTML 表格').unsupported, true);
+  const { generator } = fixture(t, async input => writeDocuments(input));
+  const docs = await generator.create(spec(), ['csv', 'xlsx']);
+  assert.deepEqual(docs.files.map(file => file.name), ['中文验收报告.csv', '中文验收报告.xlsx']);
+  assert.equal(docs.files[0].format, 'csv'); assert.equal(existsSync(docs.files[1].path), true);
+  docs.cleanup();
+  const all = await generator.create(spec(), ['docx', 'pdf', 'md', 'txt', 'csv', 'xlsx']);
+  assert.equal(all.files.length, 6); all.cleanup();
+  const fake = fixture(t, async input => {
+    writeFileSync(join(input.directory, 'document.xlsx'), 'not a zip');
+    return { files: ['document.xlsx'] };
+  });
+  await assert.rejects(fake.generator.create(spec(), ['xlsx']), /未返回有效文件/);
+});
+
+test('真实 Python 导出 CSV 与有效 OOXML XLSX，表格与段落均可读', t => {
+  const workerPath = fileURLToPath(new URL('../src/document-worker.py', import.meta.url));
+  const generate = (content, formats) => {
+    const directory = mkdtempSync(join(tmpdir(), 'qqbot-sheet-'));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const input = JSON.stringify({ title: '验收报告', content, formats, directory });
+    const run = spawnSync('python3', ['-I', workerPath], { input, encoding: 'utf8', cwd: directory, timeout: 30000 });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.deepEqual(JSON.parse(run.stdout).files, formats.map(format => `document.${format}`));
+    return directory;
+  };
+
+  const directory = generate(spec().content, ['csv', 'xlsx']);
+  const csv = readFileSync(join(directory, 'document.csv'));
+  assert.deepEqual([...csv.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+  assert.equal(csv.toString('utf8').slice(1).trimEnd(), '项目,结果\r\n识图,正常');
+  const xlsx = readFileSync(join(directory, 'document.xlsx'));
+  assert.equal(xlsx.subarray(0, 4).toString('latin1'), 'PK\x03\x04');
+  const dump = spawnSync('python3', ['-c', 'import json,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); '
+    + 'print(json.dumps({"names": z.namelist(), "sheet": z.read("xl/worksheets/sheet1.xml").decode("utf-8"), '
+    + '"workbook": z.read("xl/workbook.xml").decode("utf-8")}))', join(directory, 'document.xlsx')], { encoding: 'utf8' });
+  assert.equal(dump.status, 0, dump.stderr);
+  const archive = JSON.parse(dump.stdout);
+  assert.deepEqual(archive.names.sort(), ['[Content_Types].xml', '_rels/.rels', 'xl/_rels/workbook.xml.rels', 'xl/workbook.xml', 'xl/worksheets/sheet1.xml']);
+  assert.match(archive.sheet, /<row r="1"><c r="A1" t="inlineStr"><is><t xml:space="preserve">项目<\/t><\/is><\/c><c r="B1"/);
+  assert.match(archive.sheet, /<row r="2"><c r="A2" t="inlineStr"><is><t xml:space="preserve">识图<\/t><\/is><\/c><c r="B2"/);
+  for (const text of ['项目', '结果', '识图', '正常']) assert.ok(archive.sheet.includes(text), text);
+  assert.match(archive.workbook, /<sheet name="验收报告" sheetId="1" r:id="rId1"\/>/);
+
+  const fallback = generate('# 主题\n\n正文内容', ['csv', 'xlsx']);
+  assert.equal(readFileSync(join(fallback, 'document.csv'), 'utf8').slice(1).trimEnd(), '主题\r\n正文内容');
 });
 
 test('真实 Python 文档解析与导出回归', () => {

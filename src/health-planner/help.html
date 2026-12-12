@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' file: data:">
+<title>健康饮食管家帮助</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:1080px;color:#17322b;font-family:"Noto Sans CJK SC","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+body{font-size:24px;line-height:1.56;background:#eef8f3}
+h1,h2,h3,p{margin:0}
+.poster{
+  height:2340px;
+  padding:42px 46px 34px;
+  display:flex;
+  flex-direction:column;
+  gap:20px;
+  position:relative;
+  overflow:hidden;
+  background:
+    radial-gradient(circle at 8% 0%,#d9f7e8 0,transparent 30%),
+    radial-gradient(circle at 95% 40%,#e1f2fe 0,transparent 34%),
+    radial-gradient(circle at 14% 90%,#ede9fe 0,transparent 28%),
+    radial-gradient(#cfe5db 1px,transparent 1px),
+    #f3fbf7;
+  background-size:auto,auto,auto,24px 24px,auto;
+}
+.poster::before{content:"";position:absolute;inset:18px;border:2px solid #fff;border-radius:34px;pointer-events:none}
+.poster>*{flex-shrink:0}
+header{padding:6px 10px 4px;position:relative;padding-right:270px}
+.eyebrow{
+  display:inline-block;
+  font-size:19px;
+  font-weight:700;
+  letter-spacing:3px;
+  color:#047857;
+  background:#ffffffd9;
+  border:1px solid #bbead6;
+  border-radius:100px;
+  padding:6px 16px;
+}
+h1{font-size:66px;line-height:1.18;letter-spacing:2px;font-weight:800;color:#0f3a2e;margin-top:14px}
+.subtitle{font-size:25px;color:#41665b;margin-top:10px;line-height:1.6}
+.subtitle b{font-size:21px;font-weight:600;color:#275a4b}
+.badge-pill{
+  position:absolute;
+  right:10px;
+  top:12px;
+  background:linear-gradient(135deg,#e3f9ee,#e2f2fe);
+  border:2px solid #fff;
+  border-radius:24px;
+  padding:16px 24px;
+  text-align:center;
+  box-shadow:0 8px 24px #0f766e14;
+}
+.badge-pill strong{display:block;font-size:28px;color:#047857;letter-spacing:1px}
+.badge-pill span{display:block;font-size:18px;color:#0369a1;margin-top:4px}
+
+.panel{
+  border:2px solid #fff;
+  border-radius:26px;
+  background:#fffffff5;
+  padding:22px 26px;
+  box-shadow:0 6px 20px #0f766e0d;
+}
+h2{font-size:30px;line-height:1.35;font-weight:750;color:#113a30;display:flex;align-items:center}
+.number{
+  font-size:21px;
+  display:inline-grid;
+  place-items:center;
+  width:46px;
+  height:38px;
+  border-radius:12px;
+  background:#d7f5e7;
+  color:#047857;
+  margin-right:13px;
+  font-weight:800;
+  flex-shrink:0;
+}
+.number.sky{background:#dff1fe;color:#0369a1}
+.number.violet{background:#ede9fe;color:#6d28d9}
+.command{
+  font-family:"Noto Sans Mono CJK SC","PingFang SC",sans-serif;
+  color:#047857;
+  font-weight:700;
+  white-space:nowrap;
+}
+.primary-command{
+  margin:14px 0 10px;
+  background:#eafaf2;
+  border:1px solid #c3eed9;
+  border-radius:14px;
+  padding:13px 18px;
+  font-size:32px;
+}
+.muted{color:#48695f;font-size:22px;line-height:1.6}
+.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+.cmd-card{
+  background:#f5fcf8;
+  border:1px solid #d7efe3;
+  border-radius:16px;
+  padding:15px 18px;
+}
+.cmd-card.sky{background:#f4fafe;border-color:#d4eaf9}
+.cmd-card.sky .command{color:#0369a1}
+.cmd-card.violet{background:#f9f7fe;border-color:#e5defa}
+.cmd-card.violet .command{color:#6d28d9}
+.cmd-card .command{font-size:24px;display:block;margin-bottom:6px}
+.cmd-card p{font-size:21px;color:#4a655d;line-height:1.5}
+
+.cmd-list{display:grid;gap:11px;margin-top:14px}
+.cmd-row{
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  gap:6px;
+  background:#f5fafe;
+  border:1px solid #d8ebf8;
+  border-left:6px solid #0ea5e9;
+  border-radius:14px;
+  padding:13px 18px;
+}
+.cmd-row .command{font-size:23px;color:#0369a1;background:#e4f3fe;padding:3px 10px;border-radius:8px}
+.cmd-row span{font-size:21px;color:#3d5b6c;line-height:1.5}
+
+.scope{
+  background:linear-gradient(120deg,#e4f4fe,#edf8f4);
+  border-color:#fff;
+  padding:20px 26px;
+}
+.scope .scope-label{
+  display:inline-block;
+  font-size:18px;
+  font-weight:700;
+  letter-spacing:2px;
+  background:#cde9fc;
+  color:#0369a1;
+  padding:4px 14px;
+  border-radius:100px;
+  margin-bottom:8px;
+}
+.scope h2{font-size:29px;color:#0c4a6e;display:block}
+.scope p{font-size:22px;color:#335d77;margin-top:8px;line-height:1.58}
+
+.notice{
+  border-left:5px solid #10b981;
+  border-radius:3px;
+  padding:4px 18px;
+  font-size:21px;
+  line-height:1.62;
+  color:#3c6658;
+  margin:0 4px;
+}
+
+.document{
+  margin-top:auto;
+  background:linear-gradient(115deg,#e2f7ee,#e7f3fe 65%,#efeafd);
+  border:2px solid #fff;
+  border-radius:26px;
+  padding:22px 28px;
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:20px;
+}
+.document h2{font-size:28px;color:#0c4a3e;display:block}
+.document p{font-size:22px;color:#3e675c;margin-top:6px;line-height:1.55}
+.document .command{
+  display:inline-block;
+  font-size:34px;
+  color:#047857;
+  background:#ffffffeb;
+  border:1px solid #bde8d4;
+  border-radius:15px;
+  padding:12px 24px;
+  box-shadow:0 4px 14px #04785712;
+}
+.ending{
+  display:flex;
+  justify-content:space-between;
+  font-size:18px;
+  letter-spacing:1px;
+  color:#5f7c72;
+  padding:0 6px;
+  margin-top:-4px;
+}
+</style>
+<main class="poster">
+  <header>
+    <div class="eyebrow">HEALTH PLANNER · 个人营养配餐与同步</div>
+    <h1>健康饮食管家</h1>
+    <p class="subtitle">科学算清每日热量与蛋白质 · 早中晚具体克重推荐<br><b>支持拍照识图记一餐、自定义餐次与 VPS → iPhone Apple 健康单向写回</b></p>
+    <div class="badge-pill">
+      <strong>AES-256-GCM</strong>
+      <span>个人数据加密独立存储</span>
+    </div>
+  </header>
+
+  <section class="panel">
+    <h2><span class="number">01</span>录入档案与个性化偏好</h2>
+    <div class="command primary-command">/健康 录入 男 26岁 175cm 72kg 减脂 中度</div>
+    <p class="muted">顺序自由；目标支持 <b>减脂 / 维持 / 增肌</b>，活动度支持 <b>久坐 / 轻度 / 中度 / 高度 / 极高</b>（可加体脂20%）。</p>
+    <div class="grid-2">
+      <div class="cmd-card">
+        <span class="command">/健康 忌口 海鲜 牛奶</span>
+        <p>设置不吃的食材；发送「/健康 忌口 清空」重置。</p>
+      </div>
+      <div class="cmd-card">
+        <span class="command">/健康 偏好 外食</span>
+        <p>切换配餐风格：日常均衡 / 外食食堂 / 高蛋白 / 轻食。</p>
+      </div>
+      <div class="cmd-card">
+        <span class="command">/健康 比例 30 40 30</span>
+        <p>自定义早、中、晚三餐热量分配比例（每餐 10%–65%）。</p>
+      </div>
+      <div class="cmd-card">
+        <span class="command">私聊 /健康 档案</span>
+        <p>查看身体参数、目标热量、Apple 同步状态与推送方式。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2><span class="number sky">02</span>查看推荐食谱与拍照记一餐</h2>
+    <div class="cmd-list">
+      <div class="cmd-row">
+        <span class="command">/健康 方案 · /吃什么 [早|中|晚]</span>
+        <span>生成今日三餐或单餐的具体食物克重卡片，已吃部分自动重算。</span>
+      </div>
+      <div class="cmd-row">
+        <span class="command">/记一餐 [标签|(标签)] [菜品]</span>
+        <span>附带或回复食物照片自动识图估大卡；不填标签按北京时间自动归类。</span>
+      </div>
+      <div class="cmd-row">
+        <span class="command">/记一餐 夜宵 烧烤 · (练后餐)</span>
+        <span>支持任意自定义餐次标签（括号或预设词），记入每日饮食并入同步队列。</span>
+      </div>
+      <div class="cmd-row">
+        <span class="command">私聊 /健康 今日 · /健康 撤销</span>
+        <span>查看今日已吃与剩余热量/蛋白缺口，或撤销刚记错的最近一餐。</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2><span class="number violet">03</span>早中晚定时推送配置</h2>
+    <div class="grid-2">
+      <div class="cmd-card violet">
+        <span class="command">/健康 推送 全部 | 早报 | 分餐</span>
+        <p>默认 07:30 发全天方案，11:30 午饭前、17:30 晚饭前发分餐动态提醒。</p>
+      </div>
+      <div class="cmd-card violet">
+        <span class="command">/健康 推送 私聊 | 群聊 | 关闭</span>
+        <p>自由切换推送送达位置（默认私聊不刷屏），或随时暂停个人推送。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel scope">
+    <div class="scope-label">APPLE HEALTH × WATCH · 免 macOS 应用</div>
+    <h2>iPhone 快捷指令直发、饮食写回与 Watch 昨日归档</h2>
+    <p>私聊 <code>/健康 同步</code> 领取 Token 与快捷指令，上传 Watch 昨日数据。私聊 <code>/健康 日报 立即分析</code> 可立即收取分析图，无需订阅或饮食档案；<code>/健康 日报 开启|关闭</code> 管理每日自动发送。<code>/健康 快捷指令</code> 可领取安装文件。</p>
+  </section>
+
+  <p class="notice">健康记录在服务器加密保存。生成日报时，AI 读取数值摘要，建议仅私聊发送。<br>私聊发送「/健康 删除数据 确认」可删除个人健康档案与同步记录。</p>
+
+  <footer class="document">
+    <div>
+      <h2>现在就开始建档或对接 iPhone 快捷指令</h2>
+      <p>私聊机器人发送右侧指令，领取令牌与快捷指令文件</p>
+    </div>
+    <div class="command">/健康 同步</div>
+  </footer>
+
+  <div class="ending">
+    <span>EAT SMART, LIVE WELL · 群屿健康饮食管家</span>
+    <span>HEALTH &amp; APPLE SYNC</span>
+  </div>
+</main>
+</html>

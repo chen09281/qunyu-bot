@@ -2,7 +2,7 @@
 import { computed, inject, nextTick, ref, watch } from 'vue';
 import { consoleKey } from '../composables/useConsole';
 const c = inject(consoleKey), following = ref(true), reasoningBox = ref(null), answerBox = ref(null);
-const stages = { queued:'排队中', preparing:'准备输入', searching:'联网检索', thinking:'正在思考', answering:'正在回答', drafting:'撰写文档', rendering:'排版导出', sending:'发送到 QQ', generated:'生成完成', sent:'已发送', skipped:'保持安静', failed:'调用失败', send_failed:'发送失败', cancelled:'已取消' };
+const stages = { queued:'排队中', preparing:'准备输入', searching:'联网检索', browsing:'浏览与查询', thinking:'正在思考', answering:'正在回答', drafting:'撰写文档', rendering:'排版导出', sending:'发送到 QQ', generated:'生成完成', sent:'已发送', skipped:'保持安静', failed:'调用失败', send_failed:'发送失败', cancelled:'已取消' };
 const tasks = computed(() => c.state.liveTasks?.tasks || []);
 const selected = computed(() => {
   const current = c.state.liveTasks?.selected;

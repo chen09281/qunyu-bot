@@ -416,3 +416,73 @@ assert all(len({len(r) for r in t}) == 1 for t in tables)`,
   ], { encoding: 'utf8', timeout: 10000 });
   assert.equal(pyCheck.status, 0, pyCheck.stdout + pyCheck.stderr);
 });
+
+test('TavernCommands 兼容表情与引用回复、停用提示显式 /酒馆 子指令，图像失败退回纯文本并兜底异常', async t => {
+  assert.deepEqual(
+    parseTavernCommand({
+      self_id: 10001,
+      message: [
+        { type: 'reply', data: { id: '321' } },
+        { type: 'at', data: { qq: '20002' } },
+        { type: 'mface', data: { url: 'https://example.com/1' } },
+        { type: 'text', data: { text: ' /酒馆 状态' } }
+      ]
+    }),
+    { type: 'status' }
+  );
+
+  const tmp = mkdtempSync(join(tmpdir(), 'tavern-reg-test-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const mgr = new TavernManager(tmp);
+  mgr.saveCharacter('frieren', { name: '芙莉莲', personality: '温和' });
+  mgr.saveConfig({ ...mgr.state, enabled: false });
+
+  const calls = [];
+  let failImageOnce = false;
+  const cmd = new TavernCommands(mgr, {
+    findSession: () => null,
+    reset: () => true,
+    undoTurn: () => null,
+    lastTurn: () => null
+  }, {
+    store: { config: { enabled: true, allowedGroups: ['123456'] } },
+    renderEmotionCard: async () => Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+    onebot: async (action, params, _cfg, timeout) => {
+      calls.push({ action, params, timeout });
+      if (failImageOnce && params.message?.some(m => m.type === 'image')) {
+        failImageOnce = false;
+        throw new Error('OneBot 调用失败（图片发送失败）');
+      }
+      return { message_id: calls.length };
+    }
+  });
+
+  const makeEvt = (id, text) => ({
+    post_type: 'message', message_type: 'group', group_id: 123456, user_id: 90001, self_id: 10001,
+    message_id: id, sender: { nickname: '旅人' }, message: [{ type: 'text', data: { text } }]
+  });
+
+  // 停用时显式 /酒馆 状态|投喂|情绪 返回关闭提示，无前缀 /情绪 不拦截
+  assert.equal(cmd.receive(makeEvt(1, '/情绪')), null);
+  assert.equal(cmd.receive(makeEvt(2, '/酒馆 情绪')).accepted, true);
+  assert.equal(cmd.receive(makeEvt(3, '/酒馆 投喂 草莓大福')).accepted, true);
+  await Promise.all([...cmd.jobs]);
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].params.message.at(-1).data.text, /当前未启用/);
+  assert.match(calls[1].params.message.at(-1).data.text, /当前未启用/);
+
+  // 启用后图片上传超时设为 120s 且失败自动降级文本
+  mgr.saveConfig({ ...mgr.state, enabled: true });
+  failImageOnce = true;
+  assert.equal(cmd.receive(makeEvt(4, '/酒馆 状态')).accepted, true);
+  await Promise.all([...cmd.jobs]);
+  assert.equal(calls[2].timeout, 120);
+  assert.match(calls[3].params.message.at(-1).data.text, /芙莉莲 · 情绪状态/);
+
+  // handle 抛出未预期异常时向用户兜底错误回复
+  cmd.manager.emotions.get = () => { throw new Error('MOCK_ERR'); };
+  assert.equal(cmd.receive(makeEvt(5, '/情绪')).accepted, true);
+  await Promise.all([...cmd.jobs]);
+  assert.match(calls.at(-1).params.message.at(-1).data.text, /酒馆指令处理失败/);
+  cmd.close();
+});

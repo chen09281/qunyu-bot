@@ -2,9 +2,30 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { applyStealthToPage, buildChromiumArgs, startXvfb } from './xvfb.mjs';
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+export const douyinProfileTimeoutMs = 45000;
 const official = host => host === 'douyin.com' || host.endsWith('.douyin.com');
+const profileUrl = (value, profile) => {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443') || url.hostname !== 'www.douyin.com') return '';
+    if (url.pathname === `/user/${profile}`) return 'document';
+    if (url.pathname === '/aweme/v1/web/aweme/post/' && url.searchParams.get('sec_user_id') === profile) return 'posts';
+  } catch {}
+  return '';
+};
+const officialGate = (value, base) => {
+  try {
+    const url = new URL(value, base);
+    if (url.protocol !== 'https:' || !official(url.hostname) || url.username || url.password || (url.port && url.port !== '443')) return '';
+    return /(?:^|\/)(?:login|passport)(?:\/|$)/i.test(url.pathname) || /^(?:login|sso)\./.test(url.hostname) ? 'DOUYIN_AUTH'
+      : /(?:^|\/)(?:captcha|verify|verification)(?:\/|$)/i.test(url.pathname) ? 'DOUYIN_VERIFY' : '';
+  } catch { return ''; }
+};
+const profileStatus = status => status === 429 ? 'DOUYIN_RATE_LIMIT' : status === 401 ? 'DOUYIN_AUTH'
+  : status >= 400 ? 'DOUYIN_HTTP' : '';
 // Scope helpers to the actual identity dialog; the login form stays mounted
 // behind its mask and must never receive the identity-verification code.
 const verificationDOM = `
@@ -50,29 +71,66 @@ export function chromiumPath() {
     '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'].find(path => path && existsSync(path)) || '';
 }
 
+export function douyinProxyArgs(proxyUrl) {
+  const raw = typeof proxyUrl === 'string' ? proxyUrl.trim() : '';
+  if (!raw) return [];
+  let parsed;
+  try { parsed = new URL(raw); } catch { throw new Error('抖音 SOCKS5 代理地址无效'); }
+  const port = Number(parsed.port);
+  if (parsed.protocol !== 'socks5:' || !parsed.hostname || !Number.isInteger(port) || port < 1 || port > 65535
+    || parsed.username || parsed.password || (parsed.pathname && parsed.pathname !== '/')
+    || parsed.search || parsed.hash || /[\r\n\s,;]/.test(raw)) {
+    throw new Error('抖音 SOCKS5 代理需为不含账号或路径的 socks5://主机:端口 地址');
+  }
+  const normalized = parsed.href.replace(/\/$/, '');
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  return [
+    `--proxy-server=${normalized}`,
+    '--proxy-bypass-list=localhost;127.0.0.1;[::1]',
+    `--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE ${host}`
+  ];
+}
+
 // A short-lived, isolated official-site browser. Only its loopback DevTools endpoint
 // is used; no debugging port, browser profile or arbitrary URL is exposed by the API.
 export class DouyinBrowser {
-  constructor({ executable = chromiumPath(), now = Date.now } = {}) {
-    this.executable = executable; this.pending = new Map(); this.responses = new Map();
-    this.requests = new Map(); this.now = now;
+  constructor({ executable = chromiumPath(), now = Date.now, proxyUrl = '', useXvfb = true } = {}) {
+    this.executable = executable; this.proxyUrl = proxyUrl; this.useXvfb = useXvfb !== false; this.xvfb = null;
+    this.pending = new Map(); this.responses = new Map();
+    this.requests = new Map(); this.profileRequests = new Map(); this.now = now;
     this.serial = 0; this.state = 'waiting_scan'; this.image = ''; this.confirmed = false; this.authenticated = false; this.invalid = false;
   }
   async start(cookieText = '', { login = false, profile = '' } = {}) {
     if (profile && !/^MS4wLjABAAAA[A-Za-z0-9_-]{8,200}$/.test(profile)) throw new Error('抖音主页 ID 无效');
     this.profile = profile;
     this.login = login;
+    if (profile) { this.profileData = undefined; this.profileFailure = undefined; this.profileRequests = new Map(); }
     if (!this.executable) throw new Error('未安装扫码浏览器；Docker 更新镜像后可用，本机可安装 Chrome 或设置 DOUYIN_CHROMIUM');
+    const proxyArgs = douyinProxyArgs(this.proxyUrl);
     this.directory = mkdtempSync(join(tmpdir(), 'qqbot-douyin-'));
-    const child = this.child = spawn(this.executable, ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage',
-      '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
-      '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--window-size=1280,900',
-      `--user-data-dir=${this.directory}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    this.xvfb = this.useXvfb ? await startXvfb({ width: 1280, height: 900 }).catch(() => null) : null;
+    if (this.closed) {
+      this.xvfb?.close();
+      this.xvfb = null;
+      throw new Error('浏览器启动已取消');
+    }
+    const args = buildChromiumArgs({ headless: !this.xvfb, proxyArgs, profileDir: this.directory, width: 1280, height: 900, muteAudio: false });
+    const child = this.child = spawn(this.executable, args, {
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'ignore', 'pipe'],
+      ...(this.xvfb ? { env: { ...process.env, ...this.xvfb.env } } : {})
+    });
     try {
       const endpoint = await new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('浏览器启动超时')), 15000); timer.unref();
         let tail = '';
-        const finish = (error, value) => { clearTimeout(timer); child.stderr.off('data', data); error ? reject(error) : resolve(value); };
+        const finish = (error, value) => {
+          clearTimeout(timer);
+          child.stderr.off('data', data);
+          // Keep draining stderr so Chromium cannot deadlock if it emits >64 KiB of diagnostics.
+          child.stderr.resume();
+          error ? reject(error) : resolve(value);
+        };
         const data = chunk => { tail = (tail + chunk.toString()).slice(-4096); const match = /DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[\w-]+)/.exec(tail); if (match) finish(null, match[1]); };
         child.stderr.on('data', data); child.once('error', () => finish(new Error('浏览器启动失败')));
         child.once('exit', () => finish(new Error('浏览器已退出')));
@@ -80,13 +138,14 @@ export class DouyinBrowser {
       if (this.closed) throw new Error('登录已取消');
       const socket = this.socket = new WebSocket(endpoint);
       socket.addEventListener('message', event => this.message(event.data));
-      socket.addEventListener('close', () => this.fail());
+      socket.addEventListener('close', () => { if (this.profile && !this.closed) this.profileFailure ??= { code: 'DOUYIN_NETWORK' }; this.fail(); });
       await new Promise((resolve, reject) => { const timer = setTimeout(() => reject(new Error('浏览器连接超时')), 10000); timer.unref();
         socket.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
         socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('浏览器连接失败')); }, { once: true }); });
       const { targetId } = await this.call('Target.createTarget', { url: 'about:blank' });
       this.sessionId = (await this.call('Target.attachToTarget', { targetId, flatten: true })).sessionId;
       await this.call('Network.enable'); await this.call('Page.enable');
+      await applyStealthToPage((method, params, sid) => this.call(method, params, sid));
       if (profile) {
         await this.call('Network.setBlockedURLs', { urls: ['*.mp4*', '*.m3u8*', '*.m4s*', '*.flv*', '*douyinvod.com/*'] });
         await this.call('Fetch.enable', { patterns: ['Media', 'Image', 'Font'].map(resourceType => ({ resourceType, requestStage: 'Request' })) });
@@ -100,7 +159,8 @@ export class DouyinBrowser {
         }).filter(item => official(item.domain.replace(/^\./, '')));
         if (cookies.length) await this.call('Network.setCookies', { cookies });
       }
-      await this.call('Page.navigate', { url: profile ? `https://www.douyin.com/user/${profile}` : login ? 'https://creator.douyin.com/' : 'https://creator.douyin.com/web/api/media/user/info/' });
+      const navigation = await this.call('Page.navigate', { url: profile ? `https://www.douyin.com/user/${profile}` : login ? 'https://creator.douyin.com/' : 'https://creator.douyin.com/web/api/media/user/info/' });
+      if (profile && navigation.errorText) this.profileFailure ??= { code: 'DOUYIN_NETWORK' };
       if (login) await this.waitQr();
       return this;
     } catch (error) { this.close(); throw error; }
@@ -109,7 +169,14 @@ export class DouyinBrowser {
     if (this.closed || this.socket?.readyState !== 1) return Promise.reject(new Error('登录浏览器已停止'));
     const id = ++this.serial;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('抖音页面响应超时')); }, 10000); timer.unref();
+      // A profile navigation waits for the upstream response. The feed deadline
+      // also covers browser startup and can cancel a shorter retry mid-navigation.
+      const timeoutMs = this.profile && method === 'Page.navigate' ? douyinProfileTimeoutMs : 10000;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(Object.assign(new Error('抖音页面响应超时'), { code: 'DOUYIN_TIMEOUT' }));
+      }, timeoutMs);
+      timer.unref();
       this.pending.set(id, { resolve, reject, timer });
       this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
     });
@@ -123,8 +190,22 @@ export class DouyinBrowser {
       void this.call('Fetch.failRequest', { requestId: data.params.requestId, errorReason: 'BlockedByClient' }).catch(() => {});
       return;
     }
+    if (data.method === 'Page.frameNavigated' && this.profile && !data.params.frame?.parentId) {
+      const code = officialGate(data.params.frame?.url);
+      if (code) this.profileFailure = { code };
+    }
     if (data.method === 'Network.requestWillBeSent') {
       const { requestId, request } = data.params; let url; try { url = new URL(request.url); } catch { return; }
+      if (this.profile) {
+        const kind = profileUrl(request.url, this.profile);
+        if (kind && (kind !== 'document' || data.params.type === 'Document')) this.profileRequests.set(requestId, kind);
+        const redirect = data.params.redirectResponse;
+        if (this.profileRequests.get(requestId) === 'document' && redirect) {
+          const gate = officialGate(request.url);
+          const code = gate || profileStatus(redirect.status);
+          if (code) this.profileFailure = { code, ...(Number.isInteger(redirect.status) ? { statusCode: redirect.status } : {}) };
+        }
+      }
       if (url.protocol === 'https:' && official(url.hostname) && ['/passport/web/check_qrconnect/', '/check_qrconnect/'].includes(url.pathname)
         && (request.postData || '').length <= 16384 && request.url.length <= 32768) {
         const token = new URLSearchParams(request.postData || '').get('token') || url.searchParams.get('token');
@@ -134,23 +215,46 @@ export class DouyinBrowser {
     }
     if (data.method === 'Network.responseReceived') {
       const { requestId, response } = data.params; let url; try { url = new URL(response.url); } catch { return; }
+      if (this.profile) {
+        const kind = profileUrl(response.url, this.profile);
+        if (kind && (kind !== 'document' || data.params.type === 'Document')) {
+          this.profileRequests.set(requestId, kind);
+          const gate = response.headers?.location ? officialGate(response.headers.location, response.url) : '';
+          const code = gate || profileStatus(response.status);
+          if (code) this.profileFailure = { code, ...(Number.isInteger(response.status) ? { statusCode: response.status } : {}) };
+        }
+      }
       if (url.protocol === 'https:' && official(url.hostname) && (/\/(get_qrcode|check_qrconnect|account\/info|user\/profile\/self)\//.test(url.pathname)
         || url.hostname === 'creator.douyin.com' && url.pathname === '/web/api/media/user/info/'
-        || this.profile && url.hostname === 'www.douyin.com' && url.pathname === '/aweme/v1/web/aweme/post/' && url.searchParams.get('sec_user_id') === this.profile)) {
+        || this.profile && profileUrl(response.url, this.profile) === 'posts')) {
+        if (url.hostname === 'creator.douyin.com' && url.pathname === '/web/api/media/user/info/'
+          && ([401, 403].includes(response.status) || (/^30[12378]$/.test(String(response.status)) && /login|passport/i.test(String(response.headers?.location || ''))))) {
+          this.invalid = true;
+          this.authenticated = false;
+        }
         if (this.responses.size < 100) this.responses.set(requestId, { path: url.pathname, token: this.requests.get(requestId)?.token, status: response.status,
-          ...(this.profile && url.hostname === 'www.douyin.com' && url.pathname === '/aweme/v1/web/aweme/post/' && url.searchParams.get('sec_user_id') === this.profile ? { profile: this.profile } : {}) });
+          ...(this.profile && profileUrl(response.url, this.profile) === 'posts' ? { profile: this.profile } : {}) });
       }
     }
-    if (data.method === 'Network.loadingFailed') { this.responses.delete(data.params.requestId); this.requests.delete(data.params.requestId); }
+    if (data.method === 'Network.loadingFailed') {
+      if (this.profile && this.profileRequests?.has(data.params.requestId) && !this.profileData
+        && !data.params.canceled && !/ERR_ABORTED|ERR_BLOCKED_BY_CLIENT/.test(data.params.errorText || '')) this.profileFailure ??= { code: 'DOUYIN_NETWORK' };
+      this.profileRequests?.delete(data.params.requestId); this.responses.delete(data.params.requestId); this.requests.delete(data.params.requestId);
+    }
+    if (data.method === 'Network.loadingFinished' && !this.responses.has(data.params.requestId)) this.profileRequests?.delete(data.params.requestId);
     if (data.method === 'Network.loadingFinished' && this.responses.has(data.params.requestId)) {
       const meta = this.responses.get(data.params.requestId); this.responses.delete(data.params.requestId); this.requests.delete(data.params.requestId);
-      if (data.params.encodedDataLength > 2 * 1024 * 1024) return;
+      this.profileRequests?.delete(data.params.requestId);
+      if (meta.profile && meta.status !== 200) return;
+      if (data.params.encodedDataLength > 2 * 1024 * 1024) { if (meta.profile) this.profileFailure = { code: 'DOUYIN_FORMAT', statusCode: 200 }; return; }
       void this.call('Network.getResponseBody', { requestId: data.params.requestId }).then(result => {
-        if (result.body?.length > 3 * 1024 * 1024) return;
-        const body = JSON.parse(result.base64Encoded ? Buffer.from(result.body, 'base64').toString() : result.body);
-        if (meta.profile && meta.status === 200) this.profileData = body;
+        if (result.body?.length > 3 * 1024 * 1024) { if (meta.profile) this.profileFailure = { code: 'DOUYIN_FORMAT', statusCode: 200 }; return; }
+        let body;
+        try { body = JSON.parse(result.base64Encoded ? Buffer.from(result.body, 'base64').toString() : result.body); }
+        catch { if (meta.profile) this.profileFailure = { code: 'DOUYIN_FORMAT', statusCode: 200 }; return; }
+        if (meta.profile && meta.status === 200) { this.profileData = body; this.profileFailure = undefined; }
         this.observe(meta.path, body, meta);
-      }).catch(() => {});
+      }).catch(() => { if (meta.profile && !this.profileData) this.profileFailure ??= { code: 'DOUYIN_NETWORK' }; });
     }
   }
   observe(path, body, meta = {}) {
@@ -258,8 +362,12 @@ export class DouyinBrowser {
       const { sessionId } = await this.call('Target.attachToTarget', { targetId, flatten: true });
       await this.call('Page.navigate', { url: 'https://creator.douyin.com/web/api/media/user/info/' }, sessionId);
       for (let attempt = 0; attempt < 25 && !this.closed; attempt++) {
-        const body = await this.evaluate(`(() => { if(location.origin!=='https://creator.douyin.com'||location.pathname!=='/web/api/media/user/info/')return null;
+        if (this.invalid) { this.authenticated = false; break; }
+        const body = await this.evaluate(`(() => {
+          if (/^sso\\.|login|passport/i.test(location.hostname) || /login|passport/i.test(location.pathname)) return { __redirectedLogin: true };
+          if(location.origin!=='https://creator.douyin.com'||location.pathname!=='/web/api/media/user/info/')return null;
           try {const text=document.body?.innerText||'';return text.length<=262144?JSON.parse(text):null;}catch{return null;} })()`, false, sessionId);
+        if (body?.__redirectedLogin || this.invalid) { this.invalid = true; this.authenticated = false; break; }
         if (typeof body?.status_code === 'number') { this.observe('/web/api/media/user/info/', body); break; }
         await pause(200);
       }
@@ -368,13 +476,21 @@ export class DouyinBrowser {
   fail() { for (const item of this.pending.values()) { clearTimeout(item.timer); item.reject(new Error('登录浏览器已停止')); } this.pending.clear(); }
   close() {
     if (this.closed) return; this.closed = true; this.fail(); this.socket?.close();
-    const directory = this.directory, child = this.child;
+    const directory = this.directory, child = this.child, xvfb = this.xvfb;
+    this.xvfb = null;
     const cleanup = () => {
+      try { xvfb?.close?.(); } catch {}
       if (!directory) return;
       try { rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
       catch { const retry = setTimeout(() => { try { rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch {} }, 2000); retry.unref(); }
     };
-    if (child && child.exitCode === null && child.signalCode === null && child.pid) { child.once('exit', cleanup); child.kill('SIGTERM'); const timer=setTimeout(()=>child.kill('SIGKILL'),2000); timer.unref(); child.once('exit',()=>clearTimeout(timer)); }
+    const killProcess = signal => {
+      try {
+        if (process.platform !== 'win32') process.kill(-child.pid, signal);
+        else child.kill(signal);
+      } catch { try { child.kill(signal); } catch {} }
+    };
+    if (child && child.exitCode === null && child.signalCode === null && child.pid) { child.once('exit', cleanup); killProcess('SIGTERM'); const timer = setTimeout(() => killProcess('SIGKILL'), 2000); timer.unref(); child.once('exit', () => clearTimeout(timer)); }
     else cleanup();
   }
 }

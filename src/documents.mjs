@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { chromiumPath } from './douyin-browser.mjs';
 
-export const documentFormats = ['docx', 'pdf', 'md', 'txt'];
+export const documentFormats = ['docx', 'pdf', 'md', 'txt', 'csv', 'xlsx'];
 export const documentTool = { type: 'function', function: {
   name: 'create_document', description: '生成用户请求的文档并发送到当前 QQ 会话，支持群文件与私聊文件。仅提交文档标题和完整 Markdown 正文，程序负责格式转换与上传；不执行代码，不提供虚构的下载链接。',
   parameters: { type: 'object', properties: { title: { type: 'string', description: '简短、准确的文档标题，不包含路径或扩展名' },
@@ -15,7 +15,7 @@ export const documentTool = { type: 'function', function: {
 
 export function documentPlan(prompt, history = []) {
   const previous = [...history].reverse().find(item => item.role === 'user')?.content || '';
-  const formatWords = /\b(?:docx?|word|pdf|markdown|md|txt)\b|文档|文件/i;
+  const formatWords = /\b(?:docx?|word|pdf|markdown|md|txt|csv|xlsx?|excel)\b|文档|文件|表格|电子表格/i;
   const action = /生成|制作|创建|导出|输出|保存|整理成|整理为|写成|做成|转成|转换成|转为|发(?:给我|出来|一下|到群)|给我|帮我(?:写|做)|写一份/;
   const howto = /怎么|如何|能不能|是否|可以吗|支持吗|为什么/;
   const negated = /(?:不要|不用|无需|别).{0,8}(?:生成|制作|创建|导出|发送|发|文档|文件)|只(?:要|用|发)文字/;
@@ -24,12 +24,14 @@ export function documentPlan(prompt, history = []) {
     && !/帮我|给我|请(?:你)?(?:生成|制作|导出)|直接(?:生成|做|导出)/.test(prompt))) return { wanted: false, formats: [] };
   const direct = formatWords.test(prompt) && action.test(prompt);
   const followup = prompt.length < 100 && /导出|转成|改成|发出来|发给我|再生成|重新生成/.test(prompt)
-    && /\b(?:docx?|word|pdf|markdown|md|txt)\b|文档|文件/i.test(previous);
+    && formatWords.test(previous);
   if (!direct && !followup) return { wanted: false, formats: [] };
+  if (/\b(?:pptx?|powerpoint|html)\b/i.test(prompt) && !/\b(?:docx?|word|pdf|markdown|md|txt|csv|xlsx?|excel)\b/i.test(prompt))
+    return { wanted: true, formats: [], unsupported: true };
   const formatsFrom = text => documentFormats.filter(format => ({ docx: /\b(?:docx?|word)\b/i, pdf: /\bpdf\b/i,
-    md: /\b(?:markdown|md)\b/i, txt: /\btxt\b|纯文本(?:文件|格式)/i })[format].test(text));
+    md: /\b(?:markdown|md)\b/i, txt: /\btxt\b|纯文本(?:文件|格式)/i, csv: /\bcsv\b/i, xlsx: /\b(?:xlsx?|excel)\b|表格|电子表格/i })[format].test(text));
   let formats = formatsFrom(prompt);
-  if (!formats.length && /\b(?:xlsx?|excel|pptx?|powerpoint|html|csv)\b/i.test(prompt)) return { wanted: true, formats: [], unsupported: true };
+  if (!formats.length && /\b(?:pptx?|powerpoint|html)\b/i.test(prompt)) return { wanted: true, formats: [], unsupported: true };
   if (!formats.length && followup) formats = formatsFrom(previous);
   return { wanted: true, formats: formats.length ? formats : ['docx'] };
 }
@@ -54,7 +56,7 @@ export function validateDocument(spec) {
 }
 
 export function documentFilename(title, format) {
-  const base = title.replace(/\.(?:docx?|pdf|md|txt)$/i, '').replace(/[<>:"/\\|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '');
+  const base = title.replace(/\.(?:docx?|pdf|md|txt|csv|xlsx)$/i, '').replace(/[<>:"/\\|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '');
   return `${/^(?:con|prn|aux|nul|com\d|lpt\d)$/i.test(base) ? '文档_' : ''}${Array.from(base || '文档').slice(0, 70).join('')}.${format}`;
 }
 
@@ -99,8 +101,8 @@ export class DocumentGenerator {
   }
   async create(spec, formats) {
     spec = validateDocument(spec);
-    if (!Array.isArray(formats) || !formats.length || formats.length > 4 || new Set(formats).size !== formats.length
-      || formats.some(format => !documentFormats.includes(format))) throw new Error('文档仅支持 DOCX、PDF、Markdown 和 TXT');
+    if (!Array.isArray(formats) || !formats.length || formats.length > 6 || new Set(formats).size !== formats.length
+      || formats.some(format => !documentFormats.includes(format))) throw new Error('文档仅支持 DOCX、PDF、Markdown、TXT、CSV 和 XLSX');
     const id = randomUUID(), directory = join(this.mediaDir, id), controller = new AbortController();
     mkdirSync(directory, { mode: 0o700 }); this.controllers.add(controller);
     const cleanup = () => { try { rmSync(directory, { recursive: true, force: true }); } catch {} };
@@ -116,7 +118,7 @@ export class DocumentGenerator {
         total += stat.size;
         if (stat.size > 10 * 1024 * 1024 || total > 20 * 1024 * 1024) throw new Error(errors.size);
         const header = readFileSync(path).subarray(0, 5).toString('latin1');
-        if ((format === 'pdf' && header !== '%PDF-') || (format === 'docx' && !header.startsWith('PK\x03\x04'))) throw new Error(errors.output);
+        if ((format === 'pdf' && header !== '%PDF-') || ((format === 'docx' || format === 'xlsx') && !header.startsWith('PK\x03\x04'))) throw new Error(errors.output);
         return { name: documentFilename(spec.title, format), format, bytes: stat.size,
           path, uploadPath: this.napcatMediaDir ? join(this.napcatMediaDir, id, file) : path };
       });

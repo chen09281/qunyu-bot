@@ -488,3 +488,36 @@ test('游戏昵称支持 Unicode 和首尾空格，缺失或异常昵称不阻�
   }
   assert.doesNotMatch(JSON.stringify(results), /PRIVATE_UPSTREAM|社区名/);
 });
+
+test('库街区 code 220 + success:false 判定为过期而非验证，/签到 文档不占执行槽且米游社绑定校验证实有效 stoken', async t => {
+  const f = fixture(t);
+  const kuroAdapter = createCheckinAdapters({
+    wait: async () => {},
+    request: async () => ({ code: 220, success: false, msg: '登录已过期' })
+  }).kuro;
+  const expiredRes = await kuroAdapter.run({ token: 'tok', userId: '1' });
+  assert.equal(expiredRes[0].status, 'expired');
+
+  const verifyAdapter = createCheckinAdapters({
+    wait: async () => {},
+    request: async () => ({ code: 220, success: true, msg: '需要验证码' })
+  }).kuro;
+  const verifyRes = await verifyAdapter.run({ token: 'tok', userId: '1' });
+  assert.equal(verifyRes[0].status, 'verification');
+
+  // 持有执行槽期间发送 /签到 文档不应被 checkin_busy 阻塞
+  let resolveDoc;
+  f.service.documents.create = async () => new Promise(r => resolveDoc = r);
+  const docRes = f.service.receive({ post_type: 'message', message_type: 'group', self_id: 10001, group_id: 10003, user_id: 10002, message_id: 77, message: [{ type: 'text', data: { text: '/签到 文档' } }] });
+  assert.equal(docRes.accepted, true);
+  assert.equal(f.service.active.size, 0);
+  if (resolveDoc) resolveDoc({ files: [], cleanup() {} });
+  await Promise.all([...f.service.jobs]);
+
+  // 米游社 bind 在携带 stoken 时校验社区接口，失效则拒绝绑定
+  const badStokenMys = createCheckinAdapters({
+    wait: async () => {},
+    request: async url => url.includes('bbs-api') ? { retcode: -100, message: '请先登录' } : { retcode: 0, data: { list: [] } }
+  }).miyoushe;
+  await assert.rejects(badStokenMys.bind({ cookie: 'cookie_token=abc; account_id=123; stoken=v2_bad; mid=m1' }));
+});

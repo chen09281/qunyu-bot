@@ -19,8 +19,8 @@ test('主页健康组件渲染通道、来源只读检查和 SMTP 设置', async
   const { default: WorkspaceIcon } = await vite.ssrLoadModule('/src/components/WorkspaceIcon.vue');
   const { consoleKey } = await vite.ssrLoadModule('/src/composables/useConsole.js');
   const state = {
-    health: { state: 'degraded', summary: { sources: 1, abnormal: 0, warnings: 1, pending: 2 },
-      channels: [{ id: 'rsshub', state: 'degraded', lastSuccessAt: '2026-11-04T01:00:00.000Z', nextCheckAt: null, fallbacks: ['bilibili-official-dynamic'] },
+    health: { state: 'degraded', summary: { sources: 2, activeSources: 1, abnormal: 0, warnings: 1, pending: 2 },
+      channels: [{ id: 'rsshub', state: 'degraded', lastSuccessAt: '2026-11-03T01:00:00.000Z', primaryLastSuccessAt: '2026-11-03T01:00:00.000Z', anyLastSuccessAt: '2026-11-04T01:00:00.000Z', fallbackSources: 1, unavailableSources: 0, nextCheckAt: null, fallbacks: ['bilibili-official-dynamic'] },
         { id: 'bilibili', state: 'ok', lastSuccessAt: '2026-11-04T01:00:00.000Z', nextCheckAt: null, fallbacks: [] },
         { id: 'douyin', state: 'disabled', lastSuccessAt: null, nextCheckAt: null, fallbacks: [] }],
       sources: [{ id: 'a', name: '测试作者', type: 'bilibili', state: 'degraded', lastReadAt: '2026-11-04T01:00:00.000Z', nextCheckAt: null,
@@ -36,4 +36,5 @@ test('主页健康组件渲染通道、来源只读检查和 SMTP 设置', async
   const html = await renderToString(app);
   assert.match(html, /订阅与解析健康/); assert.match(html, /RSSHub/); assert.match(html, /只读检查/); assert.match(html, /异常邮件与 SMTP/);
   assert.match(html, /测试作者/); assert.match(html, /授权码已配置/);
+  assert.match(html, /活跃来源 1 \/ 2/); assert.match(html, /主线路最近成功/); assert.match(html, /任意线路最近成功/); assert.match(html, /1 个来源回退/);
 });

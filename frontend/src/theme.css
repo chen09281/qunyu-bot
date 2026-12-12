@@ -1,7 +1,8 @@
 /* Scheme C: mist blue, lavender and Aemeath character artwork. */
 :root {
   --bg:#f5f7fc; --panel:#fff; --surface:#fff; --ink:#283751; --muted:#65738b;
-  --green:#4669ac; --accent:#4669ac; --lavender:#8570ba; --line:#e0e6f1;
+  --green:#4669ac; --accent:#4669ac; --accent-soft:#eef2fc; --accent-border:#cddaf2; --accent-hover:#385891;
+  --lavender:#8570ba; --line:#e0e6f1;
   --soft:#eef2fc; --red:#b34b63; --radius:18px; --sidebar-width:236px;
   --panel-shadow:0 4px 24px #3e5d9510;
   -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;

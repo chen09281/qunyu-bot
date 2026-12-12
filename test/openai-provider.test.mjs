@@ -68,8 +68,9 @@ test('关闭联网时 OpenAI 文字、图像、工具、预算、思考参数独
 });
 
 test('只绑定 OpenAI 也能定时聊天，并使用小预算、不继承 DeepSeek 参数', async t => {
-  const dir = folder(t), config = configured({ enabled: true, botId: '10001', allowedGroups: ['10003'], openaiReasoningEffort: 'high' });
+  const dir = folder(t), config = configured({ enabled: true, allowedGroups: ['10003'], openaiReasoningEffort: 'high' });
   const store = { config }, bot = new Bot(store), calls = [], sent = [];
+  bot.selfId = '10001';
   bot.request = async (url, body, key) => { calls.push({ url, body, key }); return { choices: [{ message: { content: '午安，补给时间到！' } }] }; };
   bot.onebot = async (action, params) => { sent.push({ action, params }); return { message_id: 1 }; };
   const scheduler = new ScheduledChat(dir, store, bot, { now: () => Date.parse('2026-10-28T04:00:05Z') });

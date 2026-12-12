@@ -1,5 +1,13 @@
 # 版本记录
 
+## 未发布 · 2026-11-18
+
+- **输入端多模态与富上下文增强**：新增合并转发消息递归读取总结（`src/forward-reader.mjs`）；新增文件附件内容提取，支持 `.txt` / `.md` / `.csv` / `.json` / `.docx` / `.xlsx` / `.pdf`（`src/file-reader.mjs` 与 `src/file-reader-worker.py`）；新增语音消息 ASR 自动转写问答（`src/voice-asr.mjs`）；新增通用网页 / GitHub 仓库速读指令（`/读网页`、`/总结网页`、`/读仓库`，`src/web-summary.mjs`）。
+- **对话记忆、知识库与定时提醒**：新增跨轮次长期记忆（`/记住`、`/记忆`、`/忘记`、`/清空记忆`，`src/memory-store.mjs`）；新增群专属知识库 / FAQ（`/知识库`，基于 SQLite FTS5 trigram、长标题命中加权与无空格中文兜底检索，`src/knowledge-base.mjs`）；新增群聊短时滑动上下文窗口（进程内存，最长 30 分钟，`src/group-chat.mjs`）；新增北京时间自然时间定时提醒（`/提醒`，`src/reminders.mjs`）。
+- **群事件自动化与无代码自定义指令**：新增 OneBot `notice` / `request` 自动化处理（入群欢迎、戳一戳回应、加群与好友申请关键词自动审批与管理员通知，`src/onebot-events.mjs`），以及支持 `reply` / `ai_prompt` 与 `{{input}}` 模板的无代码快捷指令规则引擎（`src/custom-commands.mjs`）。
+- **表格导出、群聊小决策与帮助总览升级**：文件生成工具补全 `.csv` 与 `.xlsx` 格式导出（`src/documents.mjs`、`src/document-worker.py`）；娱乐工坊新增群投票与随机决策（`/发起投票`、`/群投票`、`/投票`、`/投票结果`、`/结束投票`、`/帮我选`，`src/fun/decision.mjs`）；全局 `/帮助` 离线长图扩充至六大板块（`1080 × 3160`，`src/help-overview.html`、`src/command-utils.mjs`、`docs/help-visuals.md`）。
+- **管理控制台与数据运维升级**：新增「自定义指令」「知识库与长期记忆」「入群事件与语音」「定时备份与在线恢复」页面或卡片（严格遵循无内联 `style=` 的 CSP 规范），「聊天记录」支持消息级全库检索与单会话 Markdown / JSON 导出；新增定时自动加密备份调度（`src/auto-backup.mjs`）及 `.qqbak.enc` 在线解密校验与管理员密码二次验证恢复流程。
+
 ## 未发布 · 2026-11-13
 
 - 修复实时任务页面右侧面板每秒抽搐闪烁的问题：后台 1 秒轮询不再频繁切换 `busy.live` 与「正在读取任务…」/「选择一条任务…」提示文本及刷新按钮禁用状态，并在切换任务时不折叠右侧详情卡片或丢弃并发请求。

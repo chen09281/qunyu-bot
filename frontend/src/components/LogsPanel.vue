@@ -50,8 +50,8 @@ const searchLabels = { not_used: '本轮未使用搜索', pending: '待搜索', 
 .token-usage small { display: block; margin-top: 5px; color: var(--muted); font-size: 9px; }
 .request-modes { display: block; margin-top: 6px; color: var(--muted); font-size: 9px; }
 .log-row { cursor: pointer; transition: background .15s; }
-.log-row:hover { background: #f0f5ee; }
-.log-row:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
+.log-row:hover { background: var(--accent-soft, #eef2fc); }
+.log-row:focus-visible { outline: 2px solid var(--accent, var(--green)); outline-offset: -2px; }
 .event-text { color: var(--green); line-height: 1.7; }
 .event-text span { color: var(--muted); font-size: 10px; }
 @media (max-width: 650px) {

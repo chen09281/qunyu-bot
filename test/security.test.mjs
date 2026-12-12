@@ -367,7 +367,8 @@ test('TOTP RFC 6238 vectors, recovery codes, 2FA login, backup export API, and r
       body: JSON.stringify(body)
     });
 
-    const setup = await postJson('/api/setup-admin', { username: 'admin', password: 'password123', confirmPassword: 'password123' });
+    const setupCode = readFileSync(join(dir, 'admin-setup-code.txt'), 'utf8').trim();
+    const setup = await postJson('/api/setup-admin', { username: 'admin', password: 'password123', confirmPassword: 'password123', setupCode });
     assert.equal(setup.status, 201);
     let cookie = setup.headers.get('set-cookie').split(';')[0];
 
@@ -387,7 +388,7 @@ test('TOTP RFC 6238 vectors, recovery codes, 2FA login, backup export API, and r
     assert.equal(enabledData.recoveryCodes.length, 6);
 
     const sessionRes = await fetch(`${base}/api/session`, { headers: { Cookie: cookie } });
-    assert.deepEqual(await sessionRes.json(), { authenticated: true, username: 'admin', totpEnabled: true });
+    assert.deepEqual(await sessionRes.json(), { authenticated: true, username: 'admin', role: 'owner', totpEnabled: true });
 
     // Step 1 login prompts for TOTP without issuing a session cookie
     const step1 = await postJson('/api/login', { username: 'admin', password: 'password123', rememberMe: false });

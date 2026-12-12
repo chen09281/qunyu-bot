@@ -7,9 +7,17 @@ QQBOT_ACTION="${1:-deploy}"
 
 fail() { printf '\n%s\n' "$*" >&2; exit 1; }
 case "$QQBOT_ACTION" in
-  deploy|status|logs|stop|restart|password|doctor|disk-guard) ;;
-  *) fail '用法：bash ubuntu.sh {deploy|status|logs|stop|restart|password|doctor|disk-guard}' ;;
+  deploy|status|logs|stop|restart|password|doctor|disk-guard|qq-gui-auth) ;;
+  *) fail '用法：bash ubuntu.sh {deploy [--recreate-napcat]|status|logs|stop|restart|password|doctor|disk-guard|qq-gui-auth}' ;;
 esac
+QQBOT_RECREATE_NAPCAT="${QQBOT_RECREATE_NAPCAT:-0}"
+if [[ "$QQBOT_ACTION" == deploy ]]; then
+  if [[ "${2:-}" == '--recreate-napcat' ]]; then
+    QQBOT_RECREATE_NAPCAT=1
+  elif [[ -n "${2:-}" ]]; then
+    fail '用法：bash ubuntu.sh deploy [--recreate-napcat]'
+  fi
+fi
 [[ "$(uname -s)" == Linux ]] || fail '本脚本用于 Ubuntu / Linux 服务器；Mac 本机请继续使用 npm run deploy。'
 command -v docker >/dev/null 2>&1 || fail '未安装 Docker Engine。安装方法见 README.md 或 https://docs.docker.com/engine/install/ubuntu/'
 if ! docker info >/dev/null 2>&1; then
@@ -45,12 +53,24 @@ wait_ready() {
   compose logs --tail=60 qq-bot >&2 || true
   fail '后台未通过健康检查。请按上方错误修复后再次部署，或执行 bash ubuntu.sh doctor。'
 }
+read_env_napcat_mode() {
+  local mode
+  mode="$(awk -F= '/^[[:space:]]*UBUNTU_NAPCAT_MODE[[:space:]]*=/{v=$2; sub(/[[:space:]]*#.*/, "", v); gsub(/^[[:space:]"\x27]+|[[:space:]"\x27]+$/, "", v); print tolower(v)}' "$QQBOT_ROOT/.env.ubuntu" 2>/dev/null | tail -n 1)"
+  case "$mode" in
+    host|remote) printf '%s' "$mode" ;;
+    *) printf '%s' 'docker' ;;
+  esac
+}
 read_binding() {
   # Read the resolved config inside a tools container; .env.ubuntu is never executed as shell code.
   compose run --rm --no-deps --entrypoint node -T init -e '
     const bind = process.env.EXPECTED_BIND; const port = process.env.EXPECTED_PORT;
+    const mode = String(process.env.UBUNTU_NAPCAT_MODE || "docker").trim().toLowerCase();
     if (!require("node:net").isIPv4(bind) || !/^\d+$/.test(port) || +port < 1 || +port > 65535) {
       console.error("UBUNTU_BIND 必须为 IPv4 地址，UBUNTU_PORT 必须为 1–65535 的端口号"); process.exit(1);
+    }
+    if (!["docker", "host", "remote"].includes(mode)) {
+      console.error("UBUNTU_NAPCAT_MODE 必须为 docker、host 或 remote"); process.exit(1);
     }
     for (const key of ["UBUNTU_UID", "UBUNTU_GID"]) {
       if (!/^\d+$/.test(process.env[key]) || +process.env[key] < 1 || +process.env[key] > 2147483647) {
@@ -59,7 +79,7 @@ read_binding() {
     }
     import("./src/init-ubuntu.mjs").then(({validateDataSource}) => {
       validateDataSource(process.env.EXPECTED_DATA_DIR);
-      console.log(`${bind}:${+port}`);
+      console.log(`${bind}:${+port} ${mode}`);
     }).catch(error => {console.error(error.message); process.exit(1)});
   '
 }
@@ -80,21 +100,63 @@ case "$QQBOT_ACTION" in
   deploy)
     printf '%s\n' '构建 Vue 后台和机器人镜像（服务器无需 Node.js / npm）…'
     compose build qq-bot
-    compose pull napcat
-    QQBOT_EXPECTED_BINDING="$(read_binding)" || fail '端口或运行用户配置无效，尚未停止现有服务。'
-    printf '%s\n' '停止本项目容器，初始化并修复 data 目录权限…'
-    compose stop qq-bot napcat
-    compose run --rm --no-deps -T init
-    printf '%s\n' '按 Ubuntu 配置重新创建容器，应用公网端口…'
-    compose up -d --no-build --force-recreate napcat qq-bot
+    QQBOT_RESOLVED_META="$(read_binding)" || fail '端口、模式或运行用户配置无效，尚未停止现有服务。'
+    read -r QQBOT_EXPECTED_BINDING QQBOT_NAPCAT_MODE <<< "$QQBOT_RESOLVED_META"
+    QQBOT_NAPCAT_MODE="${QQBOT_NAPCAT_MODE:-docker}"
+    if [[ "$QQBOT_NAPCAT_MODE" == 'docker' ]]; then
+      if [[ "$QQBOT_RECREATE_NAPCAT" == '1' ]]; then
+        compose pull napcat
+        printf '%s\n' '停止本项目容器，初始化并修复 data 目录权限（含强制重建 NapCat）…'
+        compose stop qq-bot napcat
+        compose run --rm --no-deps -T init
+        printf '%s\n' '按 Ubuntu 配置重新创建容器，应用公网端口…'
+        compose up -d --no-build --force-recreate napcat qq-bot
+      else
+        printf '%s\n' '停止后台容器并初始化 data 目录（保留现有 NapCat 容器和 QQ 在线会话）…'
+        compose stop qq-bot
+        compose run --rm --no-deps -T init
+        if [[ -z "$(compose ps -a -q napcat)" ]]; then
+          printf '%s\n' '首次部署：启动尚不存在的 NapCat 容器…'
+          compose pull napcat
+          compose up -d --no-build --no-deps napcat
+        fi
+        printf '%s\n' '仅重建后台容器，应用公网端口…'
+        compose up -d --no-build --no-deps --force-recreate qq-bot
+      fi
+    else
+      printf '当前为 %s NapCat 模式，仅更新 qq-bot 后台…\n' "$QQBOT_NAPCAT_MODE"
+      compose stop qq-bot
+      compose run --rm --no-deps -T init
+      compose up -d --no-build --no-deps --force-recreate qq-bot
+    fi
     wait_ready
     verify_binding "$QQBOT_EXPECTED_BINDING"
     printf '%s\n' '首次使用请打开后台设置管理员账号和密码；已有账号保持不变。' 'QQ群登录：进入后台 → QQ 连接 → 获取二维码。'
     ;;
   status) show_status ;;
   logs) compose logs --tail=100 -f qq-bot ;;
-  stop) compose stop qq-bot napcat ;;
-  restart) compose restart napcat qq-bot; wait_ready; show_status ;;
+  stop)
+    if [[ "$(read_env_napcat_mode)" == 'docker' ]]; then
+      compose stop qq-bot napcat
+    else
+      compose stop qq-bot
+    fi
+    ;;
+  restart)
+    mode="$(read_env_napcat_mode)"
+    if [[ "$mode" == 'docker' ]]; then
+      compose restart napcat qq-bot
+    elif [[ "$mode" == 'host' ]]; then
+      if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files qunyu-napcat.service >/dev/null 2>&1; then
+        systemctl restart qunyu-napcat.service
+      fi
+      compose restart qq-bot
+    else
+      compose restart qq-bot
+    fi
+    wait_ready
+    show_status
+    ;;
   password)
     compose exec -T qq-bot node -e '
       const fs = require("node:fs"), p = "/app/data/initial-password.txt";
@@ -113,5 +175,9 @@ case "$QQBOT_ACTION" in
   disk-guard)
     shift || true
     exec bash "$QQBOT_ROOT/scripts/vps-disk-guard.sh" "$@"
+    ;;
+  qq-gui-auth)
+    shift || true
+    exec bash "$QQBOT_ROOT/scripts/qq-gui-auth.sh" "$@"
     ;;
 esac

@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' file: data:">
+<title>群屿全局指令指南</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:1080px;color:#283751;font-family:"Noto Sans CJK SC","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+body{font-size:24px;line-height:1.55;background:#f4f7fc}
+h1,h2,h3,p{margin:0}
+.poster{
+  height:3160px;
+  padding:42px 46px 34px;
+  display:flex;
+  flex-direction:column;
+  gap:18px;
+  position:relative;
+  overflow:hidden;
+  background:
+    radial-gradient(circle at 8% 0%,#e5eeff 0,transparent 30%),
+    radial-gradient(circle at 95% 36%,#efe6fb 0,transparent 34%),
+    radial-gradient(circle at 12% 88%,#e6f6f0 0,transparent 28%),
+    radial-gradient(#dce3f2 1px,transparent 1px),
+    #f6f8fd;
+  background-size:auto,auto,auto,24px 24px,auto;
+}
+.poster::before{content:"";position:absolute;inset:18px;border:2px solid #fff;border-radius:34px;pointer-events:none}
+.poster>*{flex-shrink:0}
+header{padding:6px 10px 4px;position:relative;padding-right:260px}
+.eyebrow{
+  display:inline-block;
+  font-size:19px;
+  font-weight:700;
+  letter-spacing:3px;
+  color:#4669ac;
+  background:#ffffffcc;
+  border:1px solid #d7e1f4;
+  border-radius:100px;
+  padding:6px 16px;
+}
+h1{font-size:66px;line-height:1.18;letter-spacing:2px;font-weight:800;color:#283751;margin-top:14px}
+.subtitle{font-size:25px;color:#5a6b87;margin-top:10px;line-height:1.6}
+.subtitle b{font-size:21px;font-weight:600;color:#4f6180}
+.badge-pill{
+  position:absolute;
+  right:10px;
+  top:12px;
+  background:linear-gradient(135deg,#eaf1ff,#f1ebfc);
+  border:2px solid #fff;
+  border-radius:24px;
+  padding:16px 24px;
+  text-align:center;
+  box-shadow:0 8px 24px #3e5d9514;
+}
+.badge-pill strong{display:block;font-size:30px;color:#4669ac;letter-spacing:1px}
+.badge-pill span{display:block;font-size:18px;color:#7868a8;margin-top:4px}
+
+.panel{
+  border:2px solid #fff;
+  border-radius:26px;
+  background:#fffffff5;
+  padding:22px 26px;
+  box-shadow:0 6px 20px #3e5d950d;
+}
+h2{font-size:30px;line-height:1.35;font-weight:750;color:#283751;display:flex;align-items:center}
+.number{
+  font-size:21px;
+  display:inline-grid;
+  place-items:center;
+  width:46px;
+  height:38px;
+  border-radius:12px;
+  background:#e9effc;
+  color:#4669ac;
+  margin-right:13px;
+  font-weight:800;
+  flex-shrink:0;
+}
+.number.lav{background:#f1ebfc;color:#7357b4}
+.number.mint{background:#e3f5ed;color:#15805d}
+.number.sky{background:#e4f3fe;color:#0369a1}
+.number.amber{background:#fef3e2;color:#b45309}
+.number.teal{background:#ccfbf1;color:#0f766e}
+
+.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+.cmd-card{
+  background:#f8fafe;
+  border:1px solid #e3eaf6;
+  border-radius:16px;
+  padding:15px 18px;
+}
+.cmd-card.lav{background:#faf8fe;border-color:#eae2f8}
+.cmd-card.mint{background:#f4fbf8;border-color:#d4efe4}
+.cmd-card.sky{background:#f4fafe;border-color:#d5ecf9}
+.cmd-card.amber{background:#fffaf2;border-color:#f6e4c7}
+.cmd-card.teal{background:#f2fbf9;border-color:#c9efe7}
+
+.command{
+  font-family:"Noto Sans Mono CJK SC","PingFang SC",sans-serif;
+  color:#3c5d9b;
+  font-weight:700;
+  white-space:nowrap;
+  font-size:24px;
+  display:block;
+  margin-bottom:6px;
+}
+.cmd-card.lav .command{color:#684da8}
+.cmd-card.mint .command{color:#0f7654}
+.cmd-card.sky .command{color:#0369a1}
+.cmd-card.amber .command{color:#b45309}
+.cmd-card.teal .command{color:#0f766e}
+.cmd-card p{font-size:21px;color:#5c6c84;line-height:1.5}
+
+.chip-strip{
+  display:flex;
+  flex-wrap:wrap;
+  gap:10px;
+  margin-top:14px;
+}
+.chip{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  padding:8px 14px;
+  border-radius:12px;
+  background:#f4f7fd;
+  border:1px solid #dfe7f5;
+  font-size:21px;
+  color:#425573;
+}
+.chip b{
+  font-family:"Noto Sans Mono CJK SC","PingFang SC",sans-serif;
+  color:#385891;
+  font-weight:750;
+}
+
+.document{
+  margin-top:auto;
+  background:linear-gradient(115deg,#e9f0ff,#f2ecfc 62%,#e8f6f0);
+  border:2px solid #fff;
+  border-radius:26px;
+  padding:22px 28px;
+}
+.document h2{font-size:29px;color:#2d4675;display:block}
+.document p{font-size:22px;color:#586a87;margin-top:6px;line-height:1.55}
+.sub-helps{
+  display:flex;
+  flex-wrap:wrap;
+  gap:10px;
+  margin-top:14px;
+}
+.sub-pill{
+  font-family:"Noto Sans Mono CJK SC","PingFang SC",sans-serif;
+  font-size:24px;
+  font-weight:750;
+  color:#385891;
+  background:#ffffffeb;
+  border:1px solid #d0dcf2;
+  border-radius:13px;
+  padding:8px 16px;
+  box-shadow:0 3px 10px #3e5d9510;
+}
+.ending{
+  display:flex;
+  justify-content:space-between;
+  font-size:18px;
+  letter-spacing:1px;
+  color:#7e8ba3;
+  padding:0 6px;
+  margin-top:-4px;
+}
+</style>
+<main class="poster">
+  <header>
+    <div class="eyebrow">QUNYU WORKSPACE · 全功能指令导航</div>
+    <h1>指令总览</h1>
+    <p class="subtitle">群聊直接发送 / 或 # 开头指令，无需 @ 机器人<br><b>AI 对话在群内需 @机器人；白名单私聊免 @ 直接对话</b></p>
+    <div class="badge-pill">
+      <strong>/ · # 前缀</strong>
+      <span>白名单群聊与私聊可用</span>
+    </div>
+  </header>
+
+  <section class="panel">
+    <h2><span class="number">01</span>AI 对话 · 识图 · 文件转发 · 网页与文档</h2>
+    <div class="grid-2">
+      <div class="cmd-card">
+        <span class="command">@机器人 提问 / 附图 / 语音 / 转发 / 文件</span>
+        <p>多模型问答、图片/语音识别与聊天记录/Word/Excel/PDF 速读。</p>
+      </div>
+      <div class="cmd-card">
+        <span class="command">@机器人 B站链接 / BV号</span>
+        <p>汇总视频简介、字幕、评论与抽帧画面，快速总结全片要点。</p>
+      </div>
+      <div class="cmd-card">
+        <span class="command">@机器人 生成 Word / PDF / CSV / XLSX</span>
+        <p>导出 Word、PDF、表格或 Markdown/TXT 直传群或私聊文件。</p>
+      </div>
+      <div class="cmd-card">
+        <span class="command">群内直接发社交链接</span>
+        <p>无需 @ 自动解析 B 站、抖音、小红书、微博、X 图文与视频。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2><span class="number lav">02</span>酒馆角色扮演与情绪羁绊</h2>
+    <div class="grid-2">
+      <div class="cmd-card lav">
+        <span class="command">/酒馆 列表 · /酒馆 切换 角色</span>
+        <p>查看角色库并按群/私聊切换专属人设，上下文互不串线。</p>
+      </div>
+      <div class="cmd-card lav">
+        <span class="command">/情绪 · /羁绊榜</span>
+        <p>生成五维情绪雷达档案卡；个人模式下查看本群好感排行。</p>
+      </div>
+      <div class="cmd-card lav">
+        <span class="command">/投喂 礼物 · /剧场 主题</span>
+        <p>送礼互动触发情绪与专属贴纸；多张角色卡可同台飙戏。</p>
+      </div>
+      <div class="cmd-card lav">
+        <span class="command">/ooc 指示 · /撤回 · /重试</span>
+        <p>下轮注入场外导演提示，或回滚/重生成上一轮回复与情绪。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2><span class="number mint">03</span>每日游戏签到与健康饮食管家</h2>
+    <div class="grid-2">
+      <div class="cmd-card mint">
+        <span class="command">/签到 开通 · /签到</span>
+        <p>支持森空岛、米游社、库街区；先群内开通再私聊绑定凭据。</p>
+      </div>
+      <div class="cmd-card mint">
+        <span class="command">/签到 状态 · /签到 文档</span>
+        <p>查看角色签到结果与开关自动签到，或领取详细绑定教程。</p>
+      </div>
+      <div class="cmd-card mint">
+        <span class="command">/健康 录入 · /吃什么 [早|中|晚]</span>
+        <p>录入体征计算基础代谢，生成每日早/中/晚具体食物克重卡片。</p>
+      </div>
+      <div class="cmd-card mint">
+        <span class="command">/记一餐 [标签] · /健康 同步</span>
+        <p>拍照或文字估算热量与蛋白并重算余量；私聊领 Apple 快捷指令。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2><span class="number sky">04</span>多平台订阅推送与游戏活动日历</h2>
+    <div class="grid-2">
+      <div class="cmd-card sky">
+        <span class="command">/订阅 博主主页链接</span>
+        <p>群管理添加 B 站、抖音、GitHub Release 或 RSS 到本群推送。</p>
+      </div>
+      <div class="cmd-card sky">
+        <span class="command">/订阅 游戏 鸣潮|方舟|zzz|zmd</span>
+        <p>订阅四款游戏国服活动公告与官方前瞻直播资讯。</p>
+      </div>
+      <div class="cmd-card sky">
+        <span class="command">/兑换码 [游戏名]</span>
+        <p>一键查询当前有效礼包码高清卡片，支持按游戏名或别名过滤。</p>
+      </div>
+      <div class="cmd-card sky">
+        <span class="command">/日历 [游戏名]（/活动）</span>
+        <p>查看正在进行的游戏版本活动与卡池结束倒计时。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2><span class="number amber">05</span>群聊娱乐工坊 · 点歌 · 世界赛解说</h2>
+    <div class="grid-2">
+      <div class="cmd-card amber">
+        <span class="command">/今日运势 · /群日报</span>
+        <p>抽取今日专属运势签；每日汇总群聊活跃龙王榜与热词锐评。</p>
+      </div>
+      <div class="cmd-card amber">
+        <span class="command">/存语录 · /语录 · /喜报 · /加字</span>
+        <p>回复金句收录名场面海报；制作喜报、悲报、举牌与加字梗图。</p>
+      </div>
+      <div class="cmd-card amber">
+        <span class="command">/十连 游戏 · .r 1d100</span>
+        <p>四游十连抽卡模拟与欧非榜；支持 .r / .ra / .rh TRPG 骰娘。</p>
+      </div>
+      <div class="cmd-card amber">
+        <span class="command">/海龟汤 · /卧底 · /发起投票 · /帮我选</span>
+        <p>群聊派对桌游、匿名/实名投票与随机决策；@点歌 语音点歌试听，以及 LoL 世界赛酒馆人设实时解说。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2><span class="number teal">06</span>长期记忆 · 知识库 · 定时提醒 · 群决策</h2>
+    <div class="grid-2">
+      <div class="cmd-card teal">
+        <span class="command">/记住 · /记忆 · /忘记 · /清空记忆</span>
+        <p>跨轮次记住称呼、偏好与约定，私聊与群聊按作用域自动注入上下文。</p>
+      </div>
+      <div class="cmd-card teal">
+        <span class="command">/知识库 帮助 · /知识库 添加|搜索</span>
+        <p>管理员维护本群专属 FAQ 与规则，群内提问命中词条时自动优先作答。</p>
+      </div>
+      <div class="cmd-card teal">
+        <span class="command">/提醒 &lt;时间&gt; &lt;内容&gt; · /提醒 列表</span>
+        <p>支持 30分钟后、今天 21:00、每天 09:00 等自然时间定时提醒与取消。</p>
+      </div>
+      <div class="cmd-card teal">
+        <span class="command">/读网页 · /读仓库 · /帮我选 · /发起投票</span>
+        <p>提炼网页与 GitHub 仓库要点，或一键开启群聊匿名/实名投票与随机决策。</p>
+      </div>
+    </div>
+  </section>
+
+  <footer class="document">
+    <h2>想看某个模块的完整图文步骤与使用文档？</h2>
+    <p>直接发送下方对应模块的专属帮助指令（或领取 PDF / Word 详细教程）</p>
+    <div class="sub-helps">
+      <span class="sub-pill">/签到 帮助</span>
+      <span class="sub-pill">/订阅 帮助</span>
+      <span class="sub-pill">/酒馆 帮助</span>
+      <span class="sub-pill">/健康 帮助</span>
+      <span class="sub-pill">/玩法</span>
+      <span class="sub-pill">/解说 帮助</span>
+      <span class="sub-pill">/知识库 帮助</span>
+    </div>
+  </footer>
+
+  <div class="ending">
+    <span>少一点打扰 · 多一点帮助 · 群屿控制台</span>
+    <span>QUNYU BOT COMMAND GUIDE</span>
+  </div>
+</main>
+</html>

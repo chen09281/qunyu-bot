@@ -175,3 +175,43 @@ test('一个目标发送失败不阻塞其他群，新增目标不补发旧队�
  assert.equal(f.sent.length,count+3);assert.equal(entry.seen.includes('new-unseen'),false);
  await f.service.check(entry.id);assert.equal(entry.seen.includes('new-unseen'),true);assert.equal(entry.pending.length,95);
 });
+
+test('QQ 会话失效时短路订阅循环，B站风控触发回调，非抖音/B站积压 7 天淘汰且降级警告 24 小时自愈', async t => {
+ const f = fixture(t);
+ let authFailures = 0;
+ f.service.onAuthFailure = () => { authFailures += 1; };
+ const entry1 = f.add({ type: 'rss', groups: ['10003'], source: 'https://example.com/rss-1' });
+ const biliEntry = f.add({ type: 'bilibili', groups: ['10003'], source: '2267573' });
+ f.service.configure({ enabled: true });
+ await f.service.check(entry1.id);
+ biliEntry.initializedAt = new Date(f.service.now()).toISOString();
+
+ f.setFeed([item(12), item(11), item(10), item(1)]);
+ f.advance(3600_000);
+ let onebotCalls = 0;
+ f.service.onebot = async () => { onebotCalls += 1; throw Object.assign(new Error('QQ 登录已失效'), { qqSessionInvalid: true }); };
+ const origFetchFeed = f.service.fetchFeed;
+ f.service.fetchFeed = async (entry, ...args) => {
+   if (entry.type === 'bilibili') throw new Error('B 站风控拦截 (-352)');
+   return origFetchFeed(entry, ...args);
+ };
+ await f.service.check();
+ // 首条触发 qqSessionInvalid 后，同轮后续条目因 qqOutage 短路不再继续调用 onebot；B站 -352 触发 onAuthFailure
+ assert.equal(onebotCalls, 1);
+ assert.equal(authFailures, 1);
+
+ // 7 天以上的普通 RSS 积压条目应淘汰；无最近 fallback 超过 24 小时后自愈 lastDeliveryWarning
+ f.advance(600_000);
+ f.service.onebot = async (a, p) => f.sent.push({ a, p });
+ const rssEntry = f.service.state.entries[0];
+ const staleTs = f.service.now() - 8 * 86400_000;
+ rssEntry.pending = [
+   { ...item('stale-old'), groups: ['10003'], delivered: [], queuedAt: staleTs },
+   { ...item('fresh-one'), groups: ['10003'], delivered: [], queuedAt: f.service.now() - 60_000 }
+ ];
+ rssEntry.lastDeliveryWarning = '旧文字降级提示';
+ rssEntry.lastDeliveryWarningAt = new Date(f.service.now() - 25 * 3600_000).toISOString();
+ await f.service.check(rssEntry.id);
+ assert.equal(rssEntry.pending.some(p => p.id === 'stale-old'), false);
+ assert.equal(rssEntry.lastDeliveryWarning, '');
+});

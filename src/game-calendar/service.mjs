@@ -150,6 +150,39 @@ export class GameCalendarService {
     this.filePath = join(this.dir, 'state.json');
     this.state = this.load();
     this.syncing = false;
+    this.timer = null;
+    this.closed = false;
+  }
+  start() {
+    if (this.timer || this.closed) return;
+    const syncIntervalMs = 6 * 3600_000;
+    const schedule = delayMs => {
+      if (this.closed) return;
+      this.timer = setTimeout(async () => {
+        this.timer = null;
+        try {
+          if (!this.closed && this.store?.config?.enabled && this.state.settings.enabled !== false && this.state.settings.autoSync !== false) {
+            const lastMs = Date.parse(this.state.lastSyncAt || '') || 0;
+            if (!lastMs || this.now() - lastMs >= syncIntervalMs) {
+              await this.syncOfficial('').catch(error => {
+                this.log('warn', `游戏日历定时同步失败：${error.message}`, { source: 'game_calendar' });
+              });
+            }
+          }
+        } finally {
+          if (!this.closed) schedule(30 * 60_000);
+        }
+      }, delayMs);
+      this.timer.unref?.();
+    };
+    schedule(30_000);
+  }
+  close() {
+    this.closed = true;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
   }
   load() {
     if (!existsSync(this.filePath)) {

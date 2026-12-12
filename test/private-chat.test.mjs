@@ -51,7 +51,8 @@ test('未授权私聊及伪造群号不能调用、回复、建会话或记录�
  const f=fixture(t);
  for(const extra of [{user_id:10001},{self_id:'bad'},{user_id:'abc'},{message_id:null},{post_type:'message_sent'}])f.bot.receive(event(undefined,extra));
  assert.equal(f.models.length,0);assert.equal(f.bot.conversations.list().total,0);
- f.store.config.botId='99999';assert.equal(f.bot.receive(event()).ignored,'invalid_private_event');
+ f.store.config.botId='99999';assert.deepEqual(f.bot.receive(event(undefined,{self_id:3865033985,message_id:9})),{accepted:true});await idle(f.bot);
+ assert.equal(f.bot.selfId,'3865033985');
 });
 
 test('白名单私聊无需 @，仅走私聊消息接口；群和私聊授权独立',async t=>{

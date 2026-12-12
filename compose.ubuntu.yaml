@@ -30,6 +30,10 @@ services:
       EXPECTED_BIND: ${UBUNTU_BIND:-0.0.0.0}
       EXPECTED_PORT: ${UBUNTU_PORT:-3080}
       EXPECTED_DATA_DIR: ${UBUNTU_DATA_DIR:-./data}
+      UBUNTU_NAPCAT_MODE: ${UBUNTU_NAPCAT_MODE:-docker}
+      UBUNTU_DOCKER_GATEWAY: ${UBUNTU_DOCKER_GATEWAY:-172.18.0.1}
+      NAPCAT_O3_HOOK_MODE: ${UBUNTU_NAPCAT_O3_HOOK_MODE:-0}
+      NAPCAT_BYPASS_MODE: ${UBUNTU_NAPCAT_BYPASS_MODE:-full}
     volumes:
       - "${UBUNTU_DATA_DIR:-./data}:/app/data"
     network_mode: none
@@ -38,16 +42,47 @@ services:
   napcat:
     image: ${UBUNTU_NAPCAT_IMAGE:-mlikiowa/napcat-docker:v4.18.42}
     hostname: qunyu-qq
+    mac_address: "${UBUNTU_NAPCAT_MAC:-70:85:c2:4a:18:02}"
     restart: unless-stopped
     mem_limit: 900m
     pids_limit: 256
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        rm -f /app/.config/QQ/global/nt_data/mmkv/nt_mmkv_o3 /app/.config/QQ/global/nt_data/mmkv/nt_mmkv_o3.crc 2>/dev/null || true
+        if [ ! -f /app/napcat/napcat.mjs ] && [ -f /app/NapCat.Shell.zip ]; then
+          mkdir -p /app/napcat
+          unzip -qo /app/NapCat.Shell.zip -d /tmp/NapCat.Shell && rm -rf /tmp/NapCat.Shell/config && cp -rf /tmp/NapCat.Shell/* /app/napcat/ && rm -rf /tmp/NapCat.Shell
+        fi
+        if [ -f /app/napcat/napcat.mjs ] && ! grep -q 'QUNYU_CLEAN_EXIT_ON_RESTART' /app/napcat/napcat.mjs; then
+          sed -i 's/async function Lke(t, e) {/async function Lke(t, e) { \/* QUNYU_CLEAN_EXIT_ON_RESTART *\/ tj = !0; setTimeout(() => { try { Li?.kill("SIGKILL"); } catch {} process.exit(0); }, 300); return;/' /app/napcat/napcat.mjs || true
+        fi
+        if [ -f /app/napcat/napcat.mjs ] && ! grep -q 'QUNYU_MSF_CONNECTED_BEFORE_LISTENER' /app/napcat/napcat.mjs; then
+          sed -i 's@t\.addKernelLoginListener(Xu(c, e)), t\.connect(), await a;@(() => { /* QUNYU_MSF_CONNECTED_BEFORE_LISTENER */ let qn = !1; const q0 = c.onLoginConnected; c.onLoginConnected = () => { qn = !0; q0(); }; let qTicks = 0; const qt = setInterval(() => { if (qn || o.loginFlowInitialized || o.isLogined) { clearInterval(qt); return; } if (t.getMsfStatus() === 1) { if (++qTicks >= 2) { clearInterval(qt); e.logWarn("[Core] [Login] 检测到 MSF 在监听注册前已就绪，主动触发登录流程"); c.onLoginConnected(); } } else { qTicks = 0; } }, 400); qt.unref?.(); t.addKernelLoginListener(Xu(c, e)); t.connect(); })(), await a;@' /app/napcat/napcat.mjs || true
+        fi
+        exec /bin/bash /app/entrypoint.sh
+    sysctls:
+      net.ipv4.tcp_keepalive_time: 60
+      net.ipv4.tcp_keepalive_intvl: 10
+      net.ipv4.tcp_keepalive_probes: 6
     environment:
       NAPCAT_UID: ${UBUNTU_UID:-1000}
       NAPCAT_GID: ${UBUNTU_GID:-1000}
+      ACCOUNT: ${UBUNTU_NAPCAT_ACCOUNT:-}
+      NAPCAT_ENABLE_VERBOSE_LOG: ${UBUNTU_NAPCAT_VERBOSE_LOG:-0}
+      NAPCAT_DISABLE_BYPASS: ${UBUNTU_NAPCAT_DISABLE_BYPASS:-0}
+      NAPCAT_PROXY_ADDRESS: ${UBUNTU_NAPCAT_PROXY_HOST:-}
+      NAPCAT_PROXY_PORT: ${UBUNTU_NAPCAT_PROXY_PORT:-}
+      NAPCAT_PROXY_CLOSE: ${UBUNTU_NAPCAT_PROXY_CLOSE:-}
+      NAPCAT_QUICK_ACCOUNT: ${UBUNTU_NAPCAT_QUICK_ACCOUNT:-}
+      NAPCAT_QUICK_PASSWORD_MD5: ${UBUNTU_NAPCAT_QUICK_PASSWORD_MD5:-}
     volumes:
       - "${UBUNTU_DATA_DIR:-./data}/napcat/config:/app/napcat/config"
       - "${UBUNTU_DATA_DIR:-./data}/napcat/qq:/app/.config/QQ"
       - "${UBUNTU_DATA_DIR:-./data}/napcat/plugins:/app/napcat/plugins"
+      - "${UBUNTU_DATA_DIR:-./data}/napcat/machine-id:/etc/machine-id:ro"
+      - "${UBUNTU_DATA_DIR:-./data}/napcat/machine-id:/var/lib/dbus/machine-id:ro"
       - "${UBUNTU_DATA_DIR:-./data}/media:/app/qqbot-media:ro"
     shm_size: 512m
     ulimits:
@@ -60,6 +95,8 @@ services:
     restart: unless-stopped
     mem_limit: 900m
     pids_limit: 256
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - napcat
     ports:
@@ -71,11 +108,15 @@ services:
       DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-}
       RUNTIME_MODE: docker
       LINK_PYTHON: /opt/link-parser/bin/python
-      NAPCAT_MEDIA_DIR: /app/qqbot-media
+      NAPCAT_MEDIA_DIR: ${UBUNTU_NAPCAT_MEDIA_DIR:-/app/qqbot-media}
+      NAPCAT_AUTO_RECOVERY: ${UBUNTU_NAPCAT_AUTO_RECOVERY:-true}
       COOKIE_SECURE: ${UBUNTU_COOKIE_SECURE:-false}
       PUBLIC_ORIGIN: ${UBUNTU_PUBLIC_ORIGIN:-}
       GC_INTERVAL_MINUTES: ${GC_INTERVAL_MINUTES:-15}
       RSSHUB_INTERNAL_URL: ${RSSHUB_INTERNAL_URL:-}
+      QQ_SMS_LOGIN_URL: ${QQ_SMS_LOGIN_URL:-}
+      QQ_SMS_LOGIN_TOKEN: ${QQ_SMS_LOGIN_TOKEN:-}
+      QQ_SMS_ONEBOT_URL: ${QQ_SMS_ONEBOT_URL:-}
     volumes:
       - "${UBUNTU_DATA_DIR:-./data}:/app/data"
     init: true
@@ -83,6 +124,8 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    ulimits:
+      core: 0
     stop_grace_period: 10s
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:3080/health', {signal: AbortSignal.timeout(3000)}).then(async r => {const b = await r.json(); if (!r.ok || b.app !== 'qq-deepseek-bot' || !b.ok) process.exit(1)}).catch(() => process.exit(1))"]
@@ -90,4 +133,21 @@ services:
       timeout: 5s
       start_period: 15s
       retries: 6
+    logging: *logging
+
+  ip-https:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    profiles: [ip-https]
+    depends_on:
+      - qq-bot
+    ports:
+      - "${UBUNTU_IP_HTTPS_BIND:-0.0.0.0}:${UBUNTU_IP_HTTPS_PORT:-3443}:3443"
+    volumes:
+      - "./data/ip-https:/etc/nginx/ip-https:ro"
+      - "./scripts/ip-https-nginx.conf:/etc/nginx/conf.d/default.conf:ro"
+    mem_limit: 128m
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
     logging: *logging

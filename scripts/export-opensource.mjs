@@ -8,7 +8,7 @@ const FORBIDDEN_EXTENSIONS = new Set(['.sqlite', '.sqlite3', '.db', '.pem', '.ke
 const BINARY_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.ttf', '.woff', '.woff2', '.mp3', '.wav', '.aac', '.zip', '.apk']);
 const SENSITIVE_TEXT_RX = /\/home\/ubuntu|\/home\/qq\b|\/Users\/(?!<)[\w.-]+|ssh:\/\/(?!<)|BEGIN [A-Z ]*PRIVATE KEY|\bsk-[A-Za-z0-9]{20,}|\bghp_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}/;
 const IPV4_RX = /\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b/g;
-const SAFE_TEST_IPS = new Set(['1.1.1.1', '8.8.8.8', '1.2.3.4', '93.184.216.34', '129.0.0.0', '130.0.0.0']);
+const SAFE_TEST_IPS = new Set(['1.1.1.1', '8.8.8.8', '1.2.3.4', '93.184.216.34', '129.0.0.0', '130.0.0.0', '134.0.0.0']);
 
 function isAllowedIp(a, b, c, d, full) {
   if ([a, b, c, d].some(n => n > 255)) return true; // Not a valid IPv4 (e.g. version string).

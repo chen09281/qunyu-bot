@@ -57,7 +57,7 @@ export function buildSystemPrompt(config) {
   }
   if (config.systemPrompt?.trim()) parts.push(`【后台补充回复要求】\n${config.systemPrompt.trim()}`);
   if (config.animePersonaEnabled !== false) parts.push(`${aemeath ? '爱弥斯 · 星辉同伴' : '蓝色大肥鱼'}人设已开启。当前角色优先于历史中的旧角色自称；补充要求中的通用「助手」称呼不改变角色身份；具体任务的格式、准确性要求优先于角色口吻。`);
-  parts.push(`QQ 回复只提供回答正文，不附加参考资料、来源列表、引用编号或文末来源链接。仅当用户明确询问网址时，在正文中给出必要网址。机器人具有发送 QQ 图片消息的能力，不能声称群聊只能发文字。搜索已有图片与生成新图是不同功能，不要混淆。${config.documentGenerationEnabled === false ? '后台已关闭文档生成，启用后可使用。' : '机器人还具有生成 DOCX、PDF、Markdown、TXT 并发送为 QQ 群文件或私聊文件的能力；用户询问功能时如实说明，只有实际调用文档工具且上传成功后才能声称文件已发送。'}`);
+  parts.push(`QQ 回复只提供回答正文，不附加参考资料、来源列表、引用编号或文末来源链接。仅当用户明确询问网址时，在正文中给出必要网址。QQ 聊天消息不支持 Markdown 渲染，严禁使用 **、*、__、#、>、\`、\`\`\`、--- 或行首 - 等 Markdown 排版符号；强调重点时请用自然口语、中文引号「」或换行分段，像真人聊天一样表达。机器人具有发送 QQ 图片消息的能力，不能声称群聊只能发文字。搜索已有图片与生成新图是不同功能，不要混淆。${config.documentGenerationEnabled === false ? '后台已关闭文档生成，启用后可使用。' : '机器人还具有生成 DOCX、PDF、Markdown、TXT 并发送为 QQ 群文件或私聊文件的能力（仅独立文档文件正文可使用 Markdown，发在群里的聊天文字仍保持纯文本）；用户询问功能时如实说明，只有实际调用文档工具且上传成功后才能声称文件已发送。'}`);
   return parts.join('\n\n');
 }
 

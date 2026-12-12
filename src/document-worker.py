@@ -1,4 +1,5 @@
 """Render bounded document data. Never execute model code or fetch external assets."""
+import csv
 import html
 import json
 import os
@@ -6,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import zipfile
 
 
 def plain(value):
@@ -57,6 +59,74 @@ def blocks(content, rich=False):
 
 def column_weights(rows):
     return [max(8, min(35, max(len(row[column]) for row in rows))) for column in range(len(rows[0]))]
+
+
+def tabular(parts):
+    tables = [value for kind, value in parts if kind == 'table']
+    if tables:
+        rows = []
+        for table in tables:
+            if rows:
+                rows.append([])
+            rows.extend(table)
+        return rows
+    rows = []
+    for kind, value in parts:
+        if kind == 'heading':
+            rows.append([value[1]])
+        elif kind == 'code':
+            rows.extend([line] for line in value.split('\n') if line.strip())
+        else:
+            rows.append([value])
+    return rows
+
+
+def csv_file(path, title, parts):
+    with path.open('w', encoding='utf-8-sig', newline='') as handle:
+        csv.writer(handle).writerows(tabular(parts) or [[title]])
+
+
+def column_name(index):
+    name = ''
+    index += 1
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        name = chr(65 + remainder) + name
+    return name
+
+
+def xlsx_file(path, title, parts):
+    from xml.sax.saxutils import escape
+
+    def cell(value):
+        text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', str(value))[:32767]
+        return escape(text)
+
+    rows = []
+    for row_index, row in enumerate(tabular(parts) or [[title]], 1):
+        cells = ''.join('<c r="%s%d" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>'
+                        % (column_name(column), row_index, cell(value)) for column, value in enumerate(row))
+        rows.append('<row r="%d">%s</row>' % (row_index, cells))
+    sheet_name = escape((re.sub(r'[\[\]:*?/\\]', '_', title).strip() or 'Sheet1')[:31])
+    declaration = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('[Content_Types].xml', declaration + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                         '<Default Extension="xml" ContentType="application/xml"/>'
+                         '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+                         '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+                         '</Types>')
+        archive.writestr('_rels/.rels', declaration + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+                         '</Relationships>')
+        archive.writestr('xl/workbook.xml', declaration + '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
+                         '<sheet name="%s" sheetId="1" r:id="rId1"/></sheets></workbook>' % sheet_name)
+        archive.writestr('xl/_rels/workbook.xml.rels', declaration + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+                         '</Relationships>')
+        archive.writestr('xl/worksheets/sheet1.xml', declaration + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                         '<sheetData>%s</sheetData></worksheet>' % ''.join(rows))
 
 
 def docx_file(path, title, parts, guide=False):
@@ -230,8 +300,8 @@ def main():
     data = json.loads(raw)
     title, content, formats = data['title'], data['content'], data['formats']
     if not isinstance(title, str) or not 0 < len(title) <= 150 or not isinstance(content, str) or not 0 < len(content) <= 60000 \
-            or not isinstance(formats, list) or not 1 <= len(formats) <= 4 or len(set(formats)) != len(formats) \
-            or any(fmt not in ('docx', 'pdf', 'md', 'txt') for fmt in formats):
+            or not isinstance(formats, list) or not 1 <= len(formats) <= 6 or len(set(formats)) != len(formats) \
+            or any(fmt not in ('docx', 'pdf', 'md', 'txt', 'csv', 'xlsx') for fmt in formats):
         raise ValueError('Invalid document')
     directory = Path(data['directory'])
     if not directory.is_dir() or directory.is_symlink():
@@ -251,6 +321,10 @@ def main():
             docx_file(path, title, blocks(content, rich=True) if guide else parts, guide=guide)
         elif fmt == 'pdf':
             pdf_file(path, title, parts, data.get('chromium'))
+        elif fmt == 'csv':
+            csv_file(path, title, parts)
+        elif fmt == 'xlsx':
+            xlsx_file(path, title, parts)
         else:
             text = content if fmt == 'md' else title + '\n\n' + '\n\n'.join('\n'.join('\t'.join(row) for row in value) if kind == 'table'
                         else value[1] if kind == 'heading' else value for kind, value in parts)

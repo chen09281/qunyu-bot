@@ -3,16 +3,17 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const commonFiles = ['src', 'frontend', 'test', 'scripts', 'package.json', 'package-lock.json',
+const commonFiles = ['src', 'frontend', 'test', 'scripts', 'tools/qq-sms-login', 'tools/qq-gui-auth', 'package.json', 'package-lock.json',
   'vite.config.mjs', 'Dockerfile', 'requirements-parser.txt', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md', 'README.md',
-  '.dockerignore', '.gitignore', '.env.example', '.env.ubuntu.example', 'compose.yaml', 'compose.integrated.yaml', 'compose.ubuntu.yaml', 'compose.rsshub.yaml', 'ubuntu.sh'];
-const deliveryDocs = ['UBUNTU.md', 'RUNBOOK.md', 'checkin.md', 'subscriptions.md', 'tavern.md', 'rsshub-maintenance.md', 'delivery'];
+  '.dockerignore', '.gitignore', '.env.example', '.env.ubuntu.example', 'compose.yaml', 'compose.integrated.yaml', 'compose.ubuntu.yaml', 'compose.rsshub.yaml', 'compose.qq-sms.yaml', 'compose.qq-gui-auth.yaml', 'ubuntu.sh'];
+const deliveryDocs = ['UBUNTU.md', 'RUNBOOK.md', 'napcat-diagnostics.md', 'qq-gui-auth.md', 'checkin.md', 'subscriptions.md', 'tavern.md', 'health-planner.md', 'apple-watch-api.md', 'apple-watch-metrics.md', 'apple-watch-shortcut.md', 'fun-and-games.md', 'model-library.md', 'token-usage-and-pricing.md', 'help-visuals.md', 'music-and-web-search.md', 'private-chat.md', 'images.md', 'rsshub-maintenance.md', 'delivery'];
 
 function copyFiltered(source, destination) {
   const filter = item => {
     if (lstatSync(item).isSymbolicLink()) throw new Error('交付源码中不能包含符号链接：' + item);
     return !['.DS_Store', '__pycache__'].includes(item.split('/').at(-1)) && !item.endsWith('.pyc');
   };
+  mkdirSync(dirname(destination), { recursive: true });
   cpSync(source, destination, { recursive: true, filter });
 }
 

@@ -10,6 +10,15 @@ const busy = computed(() => loading.value || saving.value || sending.value);
 const configured = computed(() => Boolean(info.value?.config.smtpHost && info.value?.config.smtpUser && info.value?.smtpPasswordConfigured && info.value?.config.emailAlertRecipient));
 const dirty = computed(() => info.value && (Boolean(draft.smtpPassword?.trim()) || Object.keys(info.value.config).some(key => draft[key] !== info.value.config[key])));
 const stamp = value => new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+const latestWeeklyReport = computed(() => Object.entries(info.value?.reports || {})
+  .filter(([key]) => /^weekly:\d{4}-\d{2}-\d{2}$/.test(key))
+  .sort(([a], [b]) => b.localeCompare(a))[0]?.[1] || null);
+const weeklyReportStatus = computed(() => ({
+  sending: '正在发送',
+  sent: '邮箱服务已接受',
+  failed: '发送失败',
+  pending: '等待重试'
+})[latestWeeklyReport.value?.status] || '发送未确认');
 async function load() {
   loading.value = true; error.value = '';
   try {
@@ -71,8 +80,18 @@ onMounted(load);
             <label class="mailbox-check"><input v-model="draft.smtpSecure" type="checkbox"><span>隐式 TLS<small>通常使用 465 端口；关闭后要求 STARTTLS。</small></span></label>
           </div>
           <div class="notification-grid">
-            <div class="notification-option"><label class="mailbox-check"><input v-model="draft.emailAlertsEnabled" type="checkbox"><span><b>QQ 掉线邮件提醒</b><small>连续三次检测未在线后通知，恢复在线后重新监测。</small></span></label><p v-if="info.lastAlert" class="muted">最近告警：{{ stamp(info.lastAlert) }}</p></div>
-            <div class="notification-option"><label class="mailbox-check"><input v-model="draft.billReportEnabled" type="checkbox"><span><b>每周账单邮件</b><small>每周一发送上周的费用、Token 和请求次数。</small></span></label><label class="report-time">发送时间（北京时间）<input v-model="draft.billReportTime" type="time" required></label></div>
+            <div class="notification-option"><label class="mailbox-check"><input v-model="draft.emailAlertsEnabled" type="checkbox"><span><b>QQ 掉线邮件提醒</b><small>会话失效会尽快通知，普通连接故障连续三次后通知。</small></span></label><p v-if="info.lastAlert" class="muted">最近告警：{{ stamp(info.lastAlert) }}</p><p v-if="info.recovery?.restoredAt" class="muted">最近确认恢复：{{ stamp(info.recovery.restoredAt) }}</p></div>
+            <div class="notification-option">
+              <label class="mailbox-check"><input v-model="draft.billReportEnabled" type="checkbox"><span><b>每周账单邮件</b><small>每周一发送上周的费用、Token 和请求次数。</small></span></label>
+              <label class="report-time">发送时间（北京时间）<input v-model="draft.billReportTime" type="time" required></label>
+              <div class="weekly-report-meta">
+                <p v-if="info.config.emailAlertRecipient"><b>当前收件人</b> {{ info.config.emailAlertRecipient }}</p>
+                <p v-if="latestWeeklyReport"><b>最近自动账单</b> {{ latestWeeklyReport.start }} 至 {{ latestWeeklyReport.end }}</p>
+                <p v-if="latestWeeklyReport" class="muted">{{ weeklyReportStatus }}<template v-if="latestWeeklyReport.at"> · {{ stamp(latestWeeklyReport.at) }}</template></p>
+                <p v-if="latestWeeklyReport?.nextRetryAt" class="muted">计划重试 · {{ stamp(latestWeeklyReport.nextRetryAt) }}</p>
+                <p v-if="!latestWeeklyReport" class="muted">暂无自动账单发送记录</p>
+              </div>
+            </div>
           </div>
           <div class="form-actions mailbox-actions"><button class="primary" type="submit" :disabled="!dirty"><WorkspaceIcon name="check" />{{ saving ? '保存中…' : dirty ? '保存设置' : '设置已保存' }}</button><span class="muted">{{ dirty ? '有未保存的修改' : '将持续使用上方已保存的邮箱' }}</span></div>
         </fieldset>
@@ -111,6 +130,8 @@ onMounted(load);
 .mailbox-editor>.mailbox-check { margin-top: 16px; }
 .report-time { display: flex; align-items: center; gap: 12px; margin: 16px 0 0; font-size: 12px; flex-wrap: wrap; }
 .report-time input { width: 130px; }
+.weekly-report-meta { display: grid; gap: 5px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.weekly-report-meta b { margin-right: 6px; color: var(--ink); }
 .mailbox-actions { margin: 0; align-items: center; }
 .mailbox-actions .muted { font-size: 12px; }
 .manual-report { border-top: 1px solid var(--line); padding-top: 20px; display: grid; gap: 14px; }

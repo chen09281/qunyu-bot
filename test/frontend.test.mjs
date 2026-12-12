@@ -4,6 +4,60 @@ import { createSSRApp } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { configPatch, useConsole } from '../frontend/src/composables/useConsole.js';
 
+test('短信登录默认保留密码方式，发送倒计时阻止重复请求且切换清除敏感输入', async t => {
+  let c;
+  await renderToString(createSSRApp({ setup() { c = useConsole(); return () => null; } }));
+  assert.equal(c.state.loginMode, 'password');
+  c.state.smsLoginAvailable = true;
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url, body: JSON.parse(options.body) });
+    return Response.json({ accepted: true, retryAfterSeconds: 60 }, { status: 202 });
+  });
+  c.setLoginMode('sms');
+  c.state.smsLogin.phone = ' +8613812345678 ';
+  await c.sendSmsLoginCode();
+  assert.deepEqual(calls, [{ url: '/api/login/sms/send', body: { phone: '+8613812345678' } }]);
+  assert.equal(c.state.smsLogin.countdown, 60);
+  await c.sendSmsLoginCode();
+  assert.equal(calls.length, 1);
+  c.state.smsLogin.code = '123456'; c.state.smsLogin.challenge = 'temporary'; c.state.smsLogin.totpCode = '999999';
+  c.setLoginMode('password');
+  assert.equal(c.state.loginMode, 'password');
+  assert.equal(c.state.smsLogin.phone, ''); assert.equal(c.state.smsLogin.code, '');
+  assert.equal(c.state.smsLogin.challenge, ''); assert.equal(c.state.smsLogin.totpCode, '');
+});
+
+test('QQ 密码 + 短信验证切换清理敏感输入并提交真实辅助服务接口', async t => {
+  let c;
+  await renderToString(createSSRApp({ setup() { c = useConsole(); return () => null; } }));
+  c.state.authenticated = true; c.state.qqSmsLoginAvailable = true;
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({ url, body });
+    if (url === '/api/qq-sms/status') return Response.json({ phase: 'idle', onebotMatched: true, online: false });
+    if (url === '/api/qq-sms/login') return Response.json({ phase: 'awaiting_sms_code', onebotMatched: true, maskedPhone: '138****8000' }, { status: 202 });
+    if (url === '/api/qq-sms/sms/verify') return Response.json({ phase: 'online', online: true, onebotMatched: true, account: { userId: '123456789' } }, { status: 202 });
+    throw new Error(`unexpected ${url}`);
+  });
+  c.setQQLoginMode('sms');
+  c.state.qqSms.uin = '123456789'; c.state.qqSms.password = 'qq-password-not-stored';
+  await c.startQQSmsLogin();
+  assert.equal(c.state.qqSms.password, '');
+  assert.equal(calls.some(call => call.url === '/api/qq-sms/login' && call.body.password === 'qq-password-not-stored'), true);
+  c.state.qqSms.code = '123456'; c.state.qqSms.ticket = 'clear-on-switch';
+  await c.submitQQSmsCode();
+  assert.equal(c.state.qqSms.code, ''); assert.equal(c.state.qqSms.ticket, '');
+  c.state.qqSms.code = '654321'; c.state.qqSms.ticket = 'also-clear';
+  c.setQQLoginMode('qrcode');
+  assert.equal(c.state.qqSms.code, ''); assert.equal(c.state.qqSms.ticket, '');
+  assert.equal(c.state.qqLoginMode, 'qrcode');
+  c.state.qqSmsLoginAvailable = false;
+  c.setQQLoginMode('sms');
+  assert.equal(c.state.qqLoginMode, 'qrcode');
+});
+
 test('聊天汇总使用群视图，翻页与刷新合并记录，开启新话题仅提交选中的成员', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let c;
@@ -104,6 +158,7 @@ test('旧链接解析地址进入插件详情，返回与切页恢复列表路�
     if (oldHistory === undefined) delete globalThis.history; else globalThis.history = oldHistory; });
   let c;
   await renderToString(createSSRApp({ setup() { c = useConsole(); return () => null; } }));
+  c.state.role = 'owner';
   c.navigate('links');
   assert.equal(c.state.page, 'plugins'); assert.equal(c.state.pluginDetail, 'links');
   assert.equal(location.hash, '#plugins/links');
@@ -249,7 +304,7 @@ test('白名单与插件双向同步，保存模型不再提交旧定时字段�
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let c;
   await renderToString(createSSRApp({ setup() { c = useConsole(); return () => null; } }));
-  c.state.authenticated = true;
+  c.state.authenticated = true; c.state.role = 'owner';
   let saved = { allowedGroups: [{ id: '10003', ds: true, video: true, scheduledChat: false }], proactiveChatEnabled: false };
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -292,6 +347,7 @@ test('订阅插件路由、快捷开关和刷新保留草稿，退出后迟到�
  globalThis.location={hash:'#plugins/subscriptions'};globalThis.history={replaceState(_s,_t,hash){globalThis.location.hash=hash;}};
  t.after(()=>{if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;if(oldHistory===undefined)delete globalThis.history;else globalThis.history=oldHistory;});
  let c,finish;await renderToString(createSSRApp({setup(){c=useConsole();return()=>null;}}));
+ c.state.role='owner';
  c.navigate('plugins/subscriptions');assert.equal(c.state.page,'plugins');assert.equal(c.state.pluginDetail,'subscriptions');assert.equal(location.hash,'#plugins/subscriptions');
  c.state.authenticated=true;const settings={enabled:false,intervalMinutes:10,rsshubUrl:'https://rsshub.app'},calls=[];
  t.mock.method(globalThis,'fetch',async(url,options)=>{calls.push({url,options});if(url==='/api/logout')return new Response('{}');return new Promise(r=>finish=r);});
@@ -350,4 +406,342 @@ test('OpenAI 保存独立字段并同步规范化地址，留空保留两家密�
   assert.equal(config.deepseekKey, 'DS_TEST_ONLY'); assert.equal(config.openaiKey, 'OLD_OPENAI_TEST_ONLY');
   assert.equal(c.state.config.modelApiKeyConfigured, true); assert.equal(c.state.config.activeModel, 'gpt-4.1-mini');
   assert.deepEqual(configPatch({ openaiMaxTokens: '4096', openaiMaxTokensUnlimited: false }, ['openaiMaxTokens', 'openaiMaxTokensUnlimited']), { openaiMaxTokens: 4096, openaiMaxTokensUnlimited: false });
+});
+
+test('新插件路由、群管自动化与自定义指令/知识库/记忆/提醒交互保留草稿', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const oldLocation = globalThis.location, oldHistory = globalThis.history;
+  globalThis.location = { hash: '#plugins' };
+  globalThis.history = {
+    replaceState(_s, _t, hash) { globalThis.location.hash = hash; },
+    pushState(_s, _t, hash) { globalThis.location.hash = hash; }
+  };
+  t.after(() => {
+    if (oldLocation === undefined) delete globalThis.location; else globalThis.location = oldLocation;
+    if (oldHistory === undefined) delete globalThis.history; else globalThis.history = oldHistory;
+  });
+
+  const { createServer } = await import('vite');
+  const vite = await createServer({ appType: 'custom', logLevel: 'silent', server: { middlewareMode: true } });
+  t.after(() => vite.close());
+
+  const consoleModule = await vite.ssrLoadModule('/src/composables/useConsole.js');
+  let c;
+  await renderToString(createSSRApp({ setup() { c = consoleModule.useConsole(); return () => null; } }));
+  c.state.authenticated = true; c.state.role = 'owner';
+  c.state.config = { enabled: true, botId: '10001', allowedGroups: [{ id: '10003', ds: true, video: true, scheduledChat: true }], asrApiKeyConfigured: true };
+
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
+    const method = String(options.method || 'GET').toUpperCase();
+    let body = null;
+    if (typeof options.body === 'string') {
+      try { body = JSON.parse(options.body); } catch { body = options.body; }
+    }
+    calls.push({ url: String(url), method, body });
+    if (String(url).startsWith('/api/custom-commands')) return Response.json({ rules: body?.rules || [] });
+    if (String(url) === '/api/config' && method === 'PUT') return Response.json({ ...c.state.config, ...body });
+    return Response.json({ ok: true, items: [], total: 0 });
+  });
+  const lastCall = (method, fragment) => calls.filter(call => call.method === method && call.url.includes(fragment)).pop();
+
+  c.navigate('plugins/custom-commands');
+  assert.equal(c.state.page, 'plugins');
+  assert.equal(c.state.pluginDetail, 'custom-commands');
+
+  c.navigate('plugins/knowledge-memory');
+  assert.equal(c.state.page, 'plugins');
+  assert.equal(c.state.pluginDetail, 'knowledge-memory');
+
+  c.navigate('plugins/automation-events');
+  assert.equal(c.state.page, 'plugins');
+  assert.equal(c.state.pluginDetail, 'automation-events');
+
+  calls.length = 0;
+  c.state.automation = { welcomeEnabled: true, welcomeTemplate: '欢迎 {{user}}', asrApiKey: '  ', groupContextWindowSize: 12 };
+  await c.saveAutomationSettings();
+  const automationPut = lastCall('PUT', '/api/config');
+  assert.ok(automationPut, '保存自动化设置应 PUT /api/config');
+  assert.equal(Object.hasOwn(automationPut.body, 'asrApiKey'), false, '空白 asrApiKey 不应提交');
+
+  calls.length = 0;
+  c.state.config.allowedGroups = [{ id: '10003', ds: true, video: true, scheduledChat: true }];
+  await c.toggleWelcomeGroup('10003');
+  const togglePut = lastCall('PUT', '/api/config');
+  assert.ok(togglePut, '切换入群欢迎应 PUT /api/config');
+  assert.equal(togglePut.body.allowedGroups[0].welcome, false);
+
+  calls.length = 0;
+  const rules = [{ id: 'rule-1', trigger: '/公告', matchType: 'exact', actionType: 'reply', content: 'pong', groups: [], allowPrivate: false, cooldownSeconds: 0, enabled: true }];
+  await c.saveCustomCommands(rules);
+  assert.deepEqual(lastCall('PUT', '/api/custom-commands')?.body.rules, rules);
+
+  calls.length = 0;
+  await c.saveKnowledgeEntry({ scopeId: 'all', title: '部署说明', tags: '', content: '本地提交', enabled: true });
+  assert.ok(lastCall('POST', '/api/knowledge'));
+
+  calls.length = 0;
+  await c.addMemoryFact({ scopeType: 'group', scopeId: '10003', content: '记得测试', botId: '10001' });
+  assert.ok(lastCall('POST', '/api/memory'));
+
+  calls.length = 0;
+  await c.addReminder({ targetType: 'group', groupId: '10003', userId: '10002', time: '5分钟后', content: '检查备份' });
+  assert.ok(lastCall('POST', '/api/reminders'));
+
+  for (const name of ['ConnectionPanel', 'ModelPanel', 'LinksPanel', 'CustomCommandsPanel', 'KnowledgeMemoryPanel', 'AutomationEventsPanel', 'SecurityPanel', 'ChatsPanel', 'PluginsPanel', 'TavernPanel', 'UsageScopesPanel', 'ApiBillingPanel']) {
+    const { default: Panel } = await vite.ssrLoadModule(`/src/components/${name}.vue`);
+    const app = createSSRApp(Panel);
+    app.provide(consoleModule.consoleKey, c);
+    const html = await renderToString(app);
+    assert.equal(typeof html, 'string');
+    assert.ok(html.length > 0, `${name} 应能在 SSR 下渲染`);
+    if (name === 'ConnectionPanel') {
+      assert.doesNotMatch(html, /name="botId"/);
+      assert.match(html, /无需指定机器人 QQ 号/);
+    }
+    if (name === 'ModelPanel') {
+      assert.match(html, /name="platformLookupEnabled"/);
+      assert.match(html, /name="browserUseEnabled"/);
+      assert.match(html, /沙箱浏览器自主浏览/);
+    }
+    if (name === 'LinksPanel') {
+      assert.match(html, /name="linkDouyinProxyUrl"/);
+      assert.match(html, /抖音 SOCKS5 代理/);
+    }
+    if (name === 'UsageScopesPanel') {
+      assert.match(html, /群聊与成员消耗排名/);
+      assert.match(html, /scope-submit-btn/);
+    }
+    if (name === 'ApiBillingPanel') {
+      assert.match(html, /后续估算的单价与高级设置/);
+      assert.match(html, /价目表与计费规则/);
+      assert.match(html, /billing-advanced-disclosure/);
+    }
+  }
+
+  const { default: TokenUsagePanel } = await vite.ssrLoadModule('/src/components/TokenUsagePanel.vue');
+  const pricingApp = createSSRApp(TokenUsagePanel, { pricingOnly: true });
+  pricingApp.provide(consoleModule.consoleKey, c);
+  const pricingHtml = await renderToString(pricingApp);
+  assert.match(pricingHtml, /is-pricing-only/);
+  assert.match(pricingHtml, /官方模型参考价目表/);
+  assert.match(pricingHtml, /legacy-rules-summary/);
+});
+
+test('自动备份、在线解密校验与消息全文搜索工作流', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let c;
+  await renderToString(createSSRApp({ setup() { c = useConsole(); return () => null; } }));
+  c.state.authenticated = true;
+
+  const calls = [];
+  let nextJson = () => ({ ok: true });
+  t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
+    const method = String(options.method || 'GET').toUpperCase();
+    let body = null;
+    if (typeof options.body === 'string') {
+      try { body = JSON.parse(options.body); } catch { body = options.body; }
+    }
+    calls.push({ url: String(url), method, body });
+    return Response.json(nextJson());
+  });
+  const lastCall = (method, fragment) => calls.filter(call => call.method === method && call.url.includes(fragment)).pop();
+
+  calls.length = 0;
+  const settings = { enabled: true, intervalHours: 12, keepCount: 5, passphraseConfigured: true, lastBackupAt: 1000, lastBackupFile: 'auto.qqbak.enc', lastError: '' };
+  const backups = [{ name: 'auto.qqbak.enc', bytes: 2048, mtimeMs: 1000 }];
+  nextJson = () => ({ settings, backups });
+  await c.loadAutoBackup();
+  assert.ok(lastCall('GET', '/api/backup/settings'));
+  assert.equal(c.state.autoBackup.backups.length, 1);
+
+  calls.length = 0;
+  nextJson = () => ({ ok: true, info: { filesCount: 3, createdAt: '2026-01-01T00:00:00Z', entries: [{ path: 'config.json', bytes: 512 }] } });
+  c.state.backupRestore.fileName = 'auto.qqbak.enc';
+  c.state.backupRestore.backupPassword = 'backup-secret';
+  await c.inspectBackup();
+  assert.ok(lastCall('POST', '/api/backup/inspect'));
+  assert.equal(c.state.backupRestore.inspectResult.filesCount, 3);
+
+  assert.equal(typeof c.restoreBackup, 'undefined', '控制台不得提供在线覆盖运行中数据库的操作');
+
+  calls.length = 0;
+  nextJson = () => ({ total: 1, items: [{ turnId: 9, conversationId: 'c1', groupId: '10003', userId: '10002', prompt: '火锅', reply: '微辣', model: 'deepseek-chat', status: 'sent', createdAt: 1000 }] });
+  c.state.chatMessageSearch.query = '火锅';
+  await c.searchConversationMessages();
+  assert.ok(lastCall('GET', '/api/conversations/search'));
+  assert.equal(c.state.chatMessageSearch.items.length, 1);
+  assert.equal(c.state.chatMessageSearch.total, 1);
+});
+
+test('已授信账号快速登录调用 /api/napcat/quick-login 更新在线态并在失败时保留离线反馈', async t => {
+  let c;
+  await renderToString(createSSRApp({ setup() { c = useConsole(); return () => null; } }));
+  c.state.authenticated = true;
+  c.state.napcat = { qq: { state: 'offline', label: '等待扫码' }, webui: { authenticated: true }, onebot: {}, account: {} };
+  c.state.napcatQuickAccounts = [{ uin: '123456789', nickname: '授信测试号' }];
+
+  let failQuick = true;
+  t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
+    if (url === '/api/napcat/quick-login' && options.method === 'POST') {
+      assert.deepEqual(JSON.parse(options.body), { uin: '123456789' });
+      if (failQuick) return Response.json({ error: '需要安全验证，请重新授信' }, { status: 502 });
+      return Response.json({ qq: { state: 'online', label: 'QQ 在线', detail: 'QQ 已登录' }, webui: { authenticated: true }, onebot: { reachable: true, online: true }, account: { userId: '123456789', nickname: '授信测试号' } });
+    }
+    if (url === '/api/napcat/refresh') return Response.json({ qq: { state: 'offline', label: '等待扫码' }, webui: { authenticated: true }, onebot: {}, account: {} });
+    return Response.json({ accounts: [{ uin: '123456789', nickname: '授信测试号' }] });
+  });
+
+  await c.quickLoginNapcat('123456789');
+  assert.match(c.state.napcatQuickError, /安全验证/);
+  assert.equal(c.state.napcatQuickAccounts.length, 1);
+
+  failQuick = false;
+  await c.quickLoginNapcat('123456789');
+  assert.equal(c.state.napcat.qq.state, 'online');
+  assert.equal(c.state.napcatQuickAccounts.length, 0);
+  assert.equal(c.state.napcatQuickError, '');
+
+  // 验证首次拉取为空数组时不会锁死缓存，后续检查状态可刷新出最新已授信账号
+  c.state.page = 'connection';
+  c.state.napcat = { qq: { state: 'waiting_scan', label: '等待扫码' }, webui: { authenticated: true }, onebot: {}, account: {} };
+  let returnEmptyList = true;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url === '/api/napcat/quick-login') {
+      return Response.json({ accounts: returnEmptyList ? [] : [{ uin: '3401331150', nickname: '罗 博 特～' }] });
+    }
+    return Response.json({ qq: { state: 'waiting_scan', label: '等待扫码' }, webui: { authenticated: true }, onebot: {}, account: {} });
+  });
+  await c.loadNapcatQuickAccounts();
+  assert.equal(c.state.napcatQuickAccounts.length, 0);
+  returnEmptyList = false;
+  await c.refreshNapcat();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(c.state.napcatQuickAccounts, [{ uin: '3401331150', nickname: '罗 博 特～' }]);
+});
+
+test('工作空间受限角色路由守卫、状态自动刷新与改密校验清理', async t => {
+  const oldLocation = globalThis.location, oldHistory = globalThis.history;
+  globalThis.location = { hash: '#overview' };
+  globalThis.history = { replaceState(_s, _t, hash) { globalThis.location.hash = hash; }, pushState(_s, _t, hash) { globalThis.location.hash = hash; } };
+  t.after(() => {
+    if (oldLocation === undefined) delete globalThis.location; else globalThis.location = oldLocation;
+    if (oldHistory === undefined) delete globalThis.history; else globalThis.history = oldHistory;
+  });
+
+  let c;
+  await renderToString(createSSRApp({ setup() { c = useConsole(); return () => null; } }));
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
+    calls.push({ url: String(url), method: String(options.method || 'GET').toUpperCase() });
+    if (String(url) === '/api/workspace/status') return Response.json({ enabled: true, active: 0, queued: 0, startedAt: 1000, lastEventAt: 0 });
+    return Response.json({ ok: true });
+  });
+
+  c.state.authenticated = true;
+  c.state.role = 'viewer';
+  c.navigate('accounts');
+  assert.equal(c.state.page, 'overview');
+  assert.equal(globalThis.location.hash, '#overview');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(calls.some(call => call.url === '/api/workspace/status' && call.method === 'GET'));
+
+  c.navigate('my-account');
+  assert.equal(c.state.page, 'my-account');
+  c.state.password.currentPassword = 'oldpass12';
+  c.state.password.newPassword = 'short';
+  c.state.password.confirmPassword = 'short';
+  await c.changePassword();
+  assert.equal(c.state.passwordError, '新密码长度需为 8–256 个字符');
+
+  c.state.password.newPassword = 'newpassword1';
+  c.state.password.confirmPassword = 'newpassword2';
+  await c.changePassword();
+  assert.equal(c.state.passwordError, '两次输入的新密码不一致');
+
+  c.navigate('overview');
+  assert.equal(c.state.password.currentPassword, '');
+  assert.equal(c.state.passwordError, '');
+
+  c.state.role = 'owner';
+  c.navigate('my-account');
+  assert.equal(c.state.page, 'security');
+  c.navigate('operation');
+  assert.equal(c.state.page, 'overview');
+});
+
+test('五级角色前端路由守卫隔离插件/白名单/连接页面，且仅 owner 可访问健康管家', async t => {
+  const oldLocation = globalThis.location, oldHistory = globalThis.history;
+  globalThis.location = { hash: '#overview' };
+  globalThis.history = { replaceState(_s, _t, hash) { globalThis.location.hash = hash; }, pushState(_s, _t, hash) { globalThis.location.hash = hash; } };
+  t.after(() => {
+    if (oldLocation === undefined) delete globalThis.location; else globalThis.location = oldLocation;
+    if (oldHistory === undefined) delete globalThis.history; else globalThis.history = oldHistory;
+  });
+
+  let c;
+  await renderToString(createSSRApp({ setup() { c = useConsole(); return () => null; } }));
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
+    calls.push({ url: String(url), method: String(options.method || 'GET').toUpperCase(), body: options.body ? JSON.parse(options.body) : null });
+    return Response.json({ ok: true, enabled: true, entries: [], settings: {}, rules: [], items: [], allowedGroups: [] });
+  });
+  c.state.authenticated = true;
+
+  // L4 admin：允许群插件与群白名单；拦截健康管家、签到、链接解析、私聊白名单、密钥/账号管理
+  c.state.role = 'admin';
+  for (const denied of ['accounts', 'chats', 'model', 'security', 'connection']) {
+    c.navigate(denied);
+    assert.equal(c.state.page, 'overview', `admin denied ${denied}`);
+  }
+  c.navigate('whitelist/private');
+  assert.equal(c.state.page, 'whitelist');
+  assert.equal(c.state.whitelistTab, 'groups');
+  for (const blockedPlugin of ['plugins/health-planner', 'plugins/checkin', 'plugins/links']) {
+    c.navigate(blockedPlugin);
+    assert.equal(c.state.page, 'plugins');
+    assert.equal(c.state.pluginDetail, '', `admin blocked ${blockedPlugin}`);
+  }
+  c.navigate('plugins/subscriptions');
+  assert.equal(c.state.page, 'plugins');
+  assert.equal(c.state.pluginDetail, 'subscriptions');
+
+  // admin 保存群管配置走 /api/workspace/config，不携带 owner 专属字段
+  c.state.automation.asrApiKey = 'should-not-send';
+  c.state.automation.adminAlertQq = '10001';
+  c.state.automation.voiceTranscriptionEnabled = true;
+  c.state.automation.welcomeEnabled = true;
+  await c.saveAutomationSettings();
+  const wsPut = calls.find(call => call.url === '/api/workspace/config' && call.method === 'PUT');
+  assert.ok(wsPut);
+  assert.equal(wsPut.body.welcomeEnabled, true);
+  assert.equal('asrApiKey' in wsPut.body, false);
+  assert.equal('adminAlertQq' in wsPut.body, false);
+  assert.equal('voiceTranscriptionEnabled' in wsPut.body, false);
+
+  // L3 maintainer：允许 connection、logs、live、operation
+  c.state.role = 'maintainer';
+  c.navigate('connection');
+  assert.equal(c.state.page, 'connection');
+  c.navigate('logs');
+  assert.equal(c.state.page, 'logs');
+  c.navigate('live');
+  assert.equal(c.state.page, 'live');
+  c.navigate('plugins/health-planner');
+  assert.equal(c.state.page, 'overview');
+
+  // L2 operator：允许 live、operation，拦截 logs/connection
+  c.state.role = 'operator';
+  c.navigate('live');
+  assert.equal(c.state.page, 'live');
+  c.navigate('logs');
+  assert.equal(c.state.page, 'overview');
+  c.navigate('connection');
+  assert.equal(c.state.page, 'overview');
+
+  // owner：允许 health-planner
+  c.state.role = 'owner';
+  c.navigate('plugins/health-planner');
+  assert.equal(c.state.page, 'plugins');
+  assert.equal(c.state.pluginDetail, 'health-planner');
 });

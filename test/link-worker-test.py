@@ -108,6 +108,7 @@ class BilibiliDynamicTests(unittest.TestCase):
                 patch.object(worker.shutil, 'which', return_value='/mock/bin'), \
                 patch.object(worker, 'install_network_guard'), patch('resource.setrlimit'), \
                 patch.object(worker, 'bilibili_dynamic', return_value=info), \
+                patch.object(worker, 'bilibili_video_info', return_value=None), \
                 patch.object(worker, 'page_metadata', side_effect=AssertionError('不能退回动态壳页面')), \
                 patch.object(worker, 'download_asset', return_value=None), \
                 patch.object(worker, 'compose_card', return_value=None), \
@@ -222,6 +223,74 @@ class TwitterTests(unittest.TestCase):
             downloaded.assert_called_once_with(info['formats'][0]['url'], Path(temp).resolve() / 'source.mp4',
                                                400 * 1024 * 1024, referer='https://x.com/')
 
+    def test_tco_meta_refresh_mirrors_and_token_timestamp_without_ytdlp(self):
+        payload = {**self.payload(), 'text': '推文正文 https://t.co/abc123',
+                   'entities': {'media': [{'url': 'https://t.co/abc123'}]},
+                   'created_at': '2026-11-18T14:28:56.000Z',
+                   'user': {'name': '作者', 'profile_image_url_https': 'https://pbs.twimg.com/profile_images/1/a_normal.jpg'}}
+        tco_html = b'<head><META http-equiv="refresh" content="0;URL=https://x.com/author/status/' + self.tweet_id.encode() + b'/photo/1"></head>'
+        def read(url, *_args, **_kwargs):
+            if url == 'https://t.co/abc123':
+                return tco_html, 'text/html', url
+            return json.dumps(payload).encode(), 'application/json', url
+        with patch.dict(sys.modules, {'yt_dlp': None, 'yt_dlp.jsinterp': None, 'yt_dlp.utils': None}), \
+                patch.object(worker, 'read_public', side_effect=read):
+            info = worker.twitter_info('https://t.co/abc123')
+            self.assertEqual(info['id'], self.tweet_id)
+            self.assertEqual(info['description'], '推文正文')
+            self.assertEqual(len(info['image_groups']), 1)
+            self.assertIsInstance(info['timestamp'], int)
+            self.assertIn('_400x400.jpg', info['avatar_candidates'][0])
+            mirror = worker.twitter_info('https://fxtwitter.com/author/status/' + self.tweet_id + '/analytics')
+            self.assertEqual(mirror['id'], self.tweet_id)
+
+    def test_tombstone_falls_back_to_guest_graphql_and_oembed(self):
+        gql_body = {'data': {'tweetResult': {'result': {
+            '__typename': 'Tweet',
+            'rest_id': self.tweet_id,
+            'core': {'user_results': {'result': {'legacy': {'name': '图推作者', 'profile_image_url_https': 'https://pbs.twimg.com/profile_images/1/u_normal.jpg'}}}},
+            'note_tweet': {'note_tweet_results': {'result': {'text': '长推文正文内容'}}},
+            'legacy': {
+                'id_str': self.tweet_id,
+                'full_text': '截断正文 https://t.co/media',
+                'created_at': 'Wed Nov 18 14:28:56 +0000 2026',
+                'entities': {'media': [{'url': 'https://t.co/media'}]},
+                'extended_entities': {'media': [{'type': 'photo', 'media_url_https': 'https://pbs.twimg.com/media/gql1.jpg'}]}
+            }
+        }}}}
+        def read_gql(url, *_args, **_kwargs):
+            if '/tweet-result?' in url:
+                return json.dumps({'__typename': 'TweetTombstone'}).encode(), 'application/json', url
+            if 'guest/activate.json' in url:
+                return json.dumps({'guest_token': 'guest-123'}).encode(), 'application/json', url
+            if 'TweetResultByRestId' in url:
+                return json.dumps(gql_body).encode(), 'application/json', url
+            raise AssertionError('unexpected url: ' + url)
+        with patch.object(worker, 'read_public', side_effect=read_gql):
+            info = worker.twitter_info('https://x.com/author/status/' + self.tweet_id)
+            self.assertEqual(info['uploader'], '图推作者')
+            self.assertEqual(info['description'], '长推文正文内容')
+            self.assertEqual(info['image_groups'][0][0], 'https://pbs.twimg.com/media/gql1.jpg?name=orig')
+
+        def read_oembed(url, *_args, **_kwargs):
+            if 'publish.twitter.com/oembed' in url:
+                return json.dumps({
+                    'url': f'https://x.com/author/status/{self.tweet_id}',
+                    'author_name': '作者B',
+                    'html': '<blockquote><p>仅文字兜底<br>第二行</p></blockquote>'
+                }).encode(), 'application/json', url
+            raise worker.HTTPError(url, 404, 'Not Found', {}, None)
+        with patch.object(worker, 'read_public', side_effect=read_oembed):
+            info = worker.twitter_info('https://x.com/author/status/' + self.tweet_id)
+            self.assertEqual(info['uploader'], '作者B')
+            self.assertEqual(info['description'], '仅文字兜底\n第二行')
+
+    def test_error_code_classifies_timeout_and_http_status(self):
+        self.assertEqual(worker.error_code(TimeoutError()), 'timeout')
+        self.assertEqual(worker.error_code(worker.URLError(TimeoutError())), 'timeout')
+        self.assertEqual(worker.error_code(worker.HTTPError('https://x.com', 502, 'Bad Gateway', {}, None)), 'network')
+        self.assertEqual(worker.error_code(worker.HTTPError('https://x.com', 429, 'Too Many Requests', {}, None)), 'login')
+
 
 class SocksTransportTests(unittest.TestCase):
     def test_encrypted_dns_answers_are_bounded_public_and_pinned(self):
@@ -240,6 +309,13 @@ class SocksTransportTests(unittest.TestCase):
         resolver.open.assert_not_called()
         resolver.open.return_value.__enter__.return_value = BytesIO(b' ' * 65537)
         with self.assertRaises(worker.ParseError): worker.proxy_public_addresses('large.example', 80, resolver)
+        # Fallback from 1.1.1.1 failure to literal-IP 8.8.8.8 DoH resolver succeeds
+        cm_ok = unittest.mock.MagicMock()
+        cm_ok.__enter__.return_value = BytesIO(json.dumps({'Status': 0, 'Answer': [{'type': 1, 'data': '93.184.216.34'}]}).encode())
+        resolver.open.side_effect = [OSError('1.1.1.1 A failed'), OSError('1.1.1.1 AAAA failed'), cm_ok]
+        fallback_addrs = worker.proxy_public_addresses('fallback.example', 443, resolver)
+        self.assertEqual(fallback_addrs[0][4], ('93.184.216.34', 443))
+        self.assertTrue(resolver.open.call_args.args[0].full_url.startswith('https://8.8.8.8/resolve?'))
 
     def server(self, response):
         events = []
@@ -373,13 +449,16 @@ class NetworkAndMetadataTests(unittest.TestCase):
             calls.append(url)
             if 'v.douyin.com/' in url:
                 return b'', 'text/html', f'https://www.douyin.com/video/{target}'
+            if 'iesdouyin.com/' in url:
+                return b'<html>empty shell</html>', 'text/html', url
             return json.dumps(feed).encode(), 'application/json', url
         with patch.object(worker, 'read_public', side_effect=read):
             info = worker.douyin_info('https://v.douyin.com/example/')
         self.assertEqual(info['id'], target)
         self.assertEqual(info['duration'], 8)
         self.assertEqual(info['formats'][0]['url'], 'https://media.example/video.mp4')
-        self.assertIn('amemv.com/aweme/v1/feed/', calls[1])
+        self.assertIn('iesdouyin.com/share/video/', calls[1])
+        self.assertIn('amemv.com/aweme/v1/feed/', calls[2])
         item['images'] = [{'url_list': [f'https://image.example/{i}.jpg']} for i in range(5)]
         gallery = worker.douyin_item_info(item, target)
         self.assertTrue(gallery['is_album'])
@@ -413,7 +492,9 @@ class NetworkAndMetadataTests(unittest.TestCase):
                 return worker.parse({'url': 'https://www.douyin.com/note/7700221601966944227', 'platform': 'douyin', 'video': True,
                                      'directory': temp, 'maxBytes': 10 * 1024 * 1024, 'maxDuration': 30})
         FakeYoutubeDL.fail = True
-        self.assertEqual(invoke(album)['title'], '图集作品')
+        parsed_album = invoke(album)
+        self.assertEqual(parsed_album['title'], '图集作品')
+        self.assertIn('downloadMs', parsed_album['timings'])
         FakeYoutubeDL.fail = False
         self.assertEqual(invoke(worker.ParseError('unsupported'))['title'], '图集作品')
 
@@ -449,8 +530,9 @@ class NetworkAndMetadataTests(unittest.TestCase):
         target = '7697185651174696610'
         item = {'aweme_id': target, 'images': [{'url_list': ['https://image.example/1.jpg']}]}
         page = '<script>window._ROUTER_DATA = ' + json.dumps({'loaderData': {'video_(id)/page': {'videoInfoRes': {'item_list': [item]}}}}) + '; alert("never execute")</script>'
-        with patch.object(worker, 'read_public', side_effect=[(b'{}', 'application/json', ''), (page.encode(), 'text/html', '')]):
+        with patch.object(worker, 'read_public', side_effect=[(page.encode(), 'text/html', '')]) as read:
             self.assertTrue(worker.douyin_info('https://www.douyin.com/video/' + target)['is_album'])
+            self.assertEqual(read.call_count, 1)
         with patch.object(worker, 'read_public', side_effect=worker.ParseError('blocked')):
             with self.assertRaises(worker.ParseError) as error:
                 worker.douyin_info('https://www.douyin.com/video/' + target)
@@ -460,7 +542,7 @@ class NetworkAndMetadataTests(unittest.TestCase):
         target = '7700221601966944227'
         item = {'aweme_id': target, 'images': [{'url_list': ['https://image.example/1.jpg']}]}
         page = ('<script>window._ROUTER_DATA = ' + json.dumps({'item_list': [item]}) + ';</script>').encode()
-        responses = [(b'{}', 'application/json', ''), (b'<html>temporary shell</html>', 'text/html', ''), (page, 'text/html', '')]
+        responses = [(b'<html>temporary shell</html>', 'text/html', ''), (b'{}', 'application/json', ''), (page, 'text/html', '')]
         with patch.object(worker, 'read_public', side_effect=responses) as read:
             info = worker.douyin_info('https://www.douyin.com/note/' + target)
         self.assertTrue(info['is_album']); self.assertEqual(info['id'], target)
@@ -468,7 +550,7 @@ class NetworkAndMetadataTests(unittest.TestCase):
         # A recommendation must not turn into a successful parse of this work.
         other = dict(item, aweme_id='111111111111')
         other_page = ('window._ROUTER_DATA = ' + json.dumps({'item_list': [other]})).encode()
-        with patch.object(worker, 'read_public', side_effect=[responses[0], (other_page, '', ''), (other_page, '', '')]) as read:
+        with patch.object(worker, 'read_public', side_effect=[(other_page, '', ''), (b'{}', 'application/json', ''), (other_page, '', '')]) as read:
             with self.assertRaises(worker.ParseError) as error:
                 worker.douyin_info('https://www.douyin.com/note/' + target)
         self.assertEqual(error.exception.code, 'upstream_empty'); self.assertEqual(read.call_count, 3)
@@ -477,15 +559,15 @@ class NetworkAndMetadataTests(unittest.TestCase):
         target = '7700221601966944227'
         private = {'aweme_id': target, 'images': [], 'status': {'is_private': True}}
         for code in ['blocked', 'size']:
-            with patch.object(worker, 'read_public', side_effect=[(b'{}', '', ''), worker.ParseError(code)]) as read:
+            with patch.object(worker, 'read_public', side_effect=[(b'<html>shell</html>', '', ''), worker.ParseError(code)]) as read:
                 with self.assertRaises(worker.ParseError) as error:
                     worker.douyin_info('https://www.douyin.com/note/' + target)
             self.assertEqual(error.exception.code, code); self.assertEqual(read.call_count, 2)
         page = ('window._ROUTER_DATA = ' + json.dumps(private)).encode()
-        with patch.object(worker, 'read_public', side_effect=[(b'{}', '', ''), (page, '', '')]) as read:
+        with patch.object(worker, 'read_public', side_effect=[(page, '', '')]) as read:
             with self.assertRaises(worker.ParseError) as error:
                 worker.douyin_info('https://www.douyin.com/note/' + target)
-        self.assertEqual(error.exception.code, 'login'); self.assertEqual(read.call_count, 2)
+        self.assertEqual(error.exception.code, 'login'); self.assertEqual(read.call_count, 1)
 
     def test_album_retains_more_than_three_images_deduplicates_xhs_sizes_and_limits_total_bytes(self):
         thumbnails = [{'url': f'https://sns-webpic.xhscdn.com/{i}!large'} for i in range(5)]
@@ -972,6 +1054,7 @@ class RealMediaTests(unittest.TestCase):
                         hook({'status': 'finished'})
 
             with patch('yt_dlp.YoutubeDL', FakeYoutubeDL), patch.object(worker, 'install_network_guard'), \
+                    patch.object(worker, 'bilibili_video_info', return_value=None), \
                     patch.object(worker, 'bilibili_url', return_value='https://www.bilibili.com/video/BV1bK411W797'):
                 result = worker.parse({'url': 'https://b23.tv/fixture', 'platform': 'bilibili', 'video': True,
                                        'directory': str(output), 'maxBytes': 10 * 1024 * 1024, 'maxDuration': 10})
@@ -1098,7 +1181,7 @@ class BilibiliAnalysisTests(unittest.TestCase):
                                     'backupUrl': ['//cdn.example/video.mp4'], 'bandwidth': 1000}]}}
         with tempfile.TemporaryDirectory() as directory, patch.object(worker, 'analysis_download', side_effect=download):
             worker.bilibili_download(play, Path(directory) / 'source.mp4', 1024 * 1024)
-        self.assertEqual(calls, ['https://pcdn.example:8082/video.mp4', 'https://cdn.example/video.mp4'])
+        self.assertEqual(calls, ['https://cdn.example/video.mp4'])
 
     @unittest.skipUnless(importlib.util.find_spec('PIL'), 'Pillow is not installed')
     def test_contact_sheets_have_real_timestamps_and_bounded_dimensions(self):
@@ -1147,6 +1230,28 @@ class FakeDraw:
 
 
 class CardFontFallbackTests(unittest.TestCase):
+    def test_missing_styled_title_uses_readable_glyphs_for_width_and_drawing(self):
+        class CardFontWithoutStyledLetters(FakeFont):
+            def getmask(self, char):
+                if 0x1D400 <= ord(char) <= 0x1D7FF:
+                    return FakeMask(b'missing')
+                return super().getmask(char)
+
+        primary = CardFontWithoutStyledLetters(unsupported=True)
+        symbol = CardFontWithoutStyledLetters()
+        headline = '𝟐𝟎𝟐𝟕 𝐊𝐈𝐖𝐎𝐎𝐌 𝐃𝐑𝐗 𝐋𝐞𝐚𝐠𝐮𝐞 𝐨𝐟 𝐋𝐞𝐠𝐞𝐧𝐝𝐬'
+        expected = '2027 KIWOOM DRX League of Legends'
+        with patch.object(worker, 'card_symbol_font', return_value=symbol):
+            self.assertEqual(worker.text_width(headline, primary), primary.getlength(expected))
+            draw = FakeDraw()
+            worker.draw_text(draw, (1000, 5), headline + '✨', primary, 'ink', anchor='rt')
+            self.assertEqual([(call[1], call[2]) for call in draw.calls], [(expected, primary), ('✨', symbol)])
+            self.assertEqual(draw.calls[0][0][0], 1000 - primary.getlength(expected + '✨'))
+        native = FakeFont()
+        self.assertEqual(worker.card_glyph('𝐊', native), ('𝐊', native))
+        with patch.object(worker, 'card_symbol_font', return_value=native):
+            self.assertEqual(worker.card_glyph('𝐊', symbol), ('𝐊', native))
+
     def test_symbols_use_fallback_without_changing_line_layout(self):
         primary, fallback = FakeFont(True), FakeFont()
         with patch.object(worker, 'card_symbol_font', return_value=fallback):
@@ -1211,6 +1316,169 @@ class RealEmojiTests(unittest.TestCase):
         lines = worker.wrap_lines('A👩‍💻B🇨🇳C', worker.card_font(30), 50, 10)
         self.assertTrue(any('👩‍💻' in line for line in lines))
         self.assertTrue(any('🇨🇳' in line for line in lines))
+
+
+class VideoPerformanceOptimizationTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform in ('darwin', 'linux'), 'requires POSIX flock')
+    def test_video_slot_serializes_worker_downloads_and_unlocks_after_failure(self):
+        import fcntl
+        import os
+        with tempfile.TemporaryDirectory() as parent:
+            fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with self.assertRaisesRegex(RuntimeError, 'cancelled'):
+                    with worker.video_slot(Path(parent) / 'first', True):
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        raise RuntimeError('cancelled')
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
+
+    def test_bilibili_cdn_ranking_prioritizes_official_upos_over_pcdn(self):
+        ranked = worker.rank_bilibili_cdn_urls([
+            'https://1nq907g.edge.mountaintoys.cn:4483/v1/test.m4s',
+            'https://xy123.mcdn.bilivideo.cn/v1/test.m4s',
+            'https://node.szbdyd.com/v1/test.m4s',
+            'https://upos-sz-mirrorcoso1.bilivideo.com/upgcxcode/test.m4s',
+            'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/test.m4s',
+        ])
+        self.assertEqual(ranked[0], 'https://upos-sz-mirrorcoso1.bilivideo.com/upgcxcode/test.m4s')
+        self.assertEqual(ranked[1], 'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/test.m4s')
+        # 非标准端口 PCDN 节点应被过滤
+        self.assertFalse(any(':4483' in u for u in ranked))
+
+    def test_select_video_format_prefers_h264_and_aac_to_avoid_transcoding(self):
+        mib = 1024 * 1024
+        dy_info = {'duration': 60, 'formats': [
+            {'format_id': 'hevc-720', 'width': 720, 'height': 1280, 'vcodec': 'hevc', 'acodec': 'aac', 'filesize': 8 * mib, 'tbr': 1200},
+            {'format_id': 'h264-540', 'width': 540, 'height': 960, 'vcodec': 'h264', 'acodec': 'aac', 'filesize': 6 * mib, 'tbr': 800},
+        ]}
+        self.assertEqual(worker.select_video_format(dy_info, 50 * mib), 'h264-540')
+
+        bili_info = {'duration': 60, 'formats': [
+            {'format_id': 'v-avc', 'width': 1280, 'height': 720, 'vcodec': 'avc1.640028', 'acodec': 'none', 'tbr': 1500,
+             'url': 'https://upos-sz-mirrorcos.bilivideo.com/v.m4s'},
+            {'format_id': 'a-flac', 'vcodec': 'none', 'acodec': 'flac', 'abr': 900, 'tbr': 900},
+            {'format_id': 'a-aac', 'vcodec': 'none', 'acodec': 'mp4a.40.2', 'abr': 192, 'tbr': 192},
+        ]}
+        self.assertEqual(worker.select_video_format(bili_info, 50 * mib), 'v-avc+a-aac')
+
+    def test_codec_args_copies_h264_video_even_when_audio_needs_aac_transcode(self):
+        self.assertEqual(worker._codec_args([
+            {'codec_type': 'video', 'codec_name': 'h264'},
+            {'codec_type': 'audio', 'codec_name': 'aac'},
+        ]), ['-c', 'copy'])
+        mixed = worker._codec_args([
+            {'codec_type': 'video', 'codec_name': 'h264'},
+            {'codec_type': 'audio', 'codec_name': 'flac'},
+        ])
+        self.assertIn('-c:v', mixed)
+        self.assertEqual(mixed[mixed.index('-c:v') + 1], 'copy')
+        self.assertEqual(mixed[mixed.index('-c:a') + 1], 'aac')
+        hevc_aac = worker._codec_args([
+            {'codec_type': 'video', 'codec_name': 'hevc'},
+            {'codec_type': 'audio', 'codec_name': 'aac'},
+        ])
+        self.assertEqual(hevc_aac[hevc_aac.index('-c:v') + 1], 'libx264')
+        self.assertEqual(hevc_aac[hevc_aac.index('-c:a') + 1], 'copy')
+
+    def test_bilibili_direct_dash_downloads_in_parallel_and_muxes_once_without_ytdlp(self):
+        downloaded = []
+        ffmpeg_calls = []
+        view = {
+            'bvid': 'BV1GJ411x7h7', 'cid': 171776208, 'title': '测试直连视频', 'desc': '简介',
+            'duration': 30, 'pubdate': 1700000000, 'pic': 'https://i0.hdslb.com/cover.jpg',
+            'owner': {'name': '测试UP', 'mid': 1001, 'face': 'https://i0.hdslb.com/face.jpg'},
+            'pages': [{'page': 1, 'cid': 171776208, 'duration': 30}]
+        }
+        play = {'dash': {
+            'duration': 30,
+            'video': [{
+                'id': 64, 'width': 1280, 'height': 720, 'codecs': 'avc1.640028', 'bandwidth': 1500000,
+                'baseUrl': 'https://1nq907g.edge.mountaintoys.cn:4483/slow.m4s',
+                'backupUrl': ['https://upos-sz-mirrorcoso1.bilivideo.com/fast-v.m4s']
+            }],
+            'audio': [{
+                'id': 30280, 'codecs': 'mp4a.40.2', 'bandwidth': 192000,
+                'baseUrl': 'https://1nq907g.edge.mountaintoys.cn:4483/slow-a.m4s',
+                'backupUrl': ['https://upos-sz-mirrorcoso1.bilivideo.com/fast-a.m4s']
+            }]
+        }}
+        def fake_api(endpoint, params, **_kwargs):
+            if endpoint == 'web-interface/view':
+                return view
+            return play
+        def fake_download(url, target, _limit):
+            downloaded.append(url)
+            target.write_bytes(b'stream-bytes')
+        def fake_run(args, **_kwargs):
+            if args[0] == 'ffprobe':
+                codec = 'h264' if 'video' in args[-1] else 'aac'
+                ctype = 'video' if 'video' in args[-1] else 'audio'
+                return types.SimpleNamespace(stdout=json.dumps({
+                    'format': {'duration': 30}, 'streams': [{'codec_type': ctype, 'codec_name': codec}]
+                }).encode())
+            ffmpeg_calls.append(args)
+            Path(args[-1]).write_bytes(b'muxed-mp4')
+            return types.SimpleNamespace()
+        class RejectYoutubeDL:
+            def __init__(self, _options): raise AssertionError('B站直连命中时不应调用 yt-dlp')
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.dict(sys.modules, {'yt_dlp': types.SimpleNamespace(YoutubeDL=RejectYoutubeDL)}), \
+                patch.object(worker.shutil, 'which', return_value='/mock/bin'), \
+                patch.object(worker, 'install_network_guard'), patch('resource.setrlimit'), \
+                patch.object(worker, 'bilibili_api', side_effect=fake_api), \
+                patch.object(worker, 'bilibili_wbi_sign', side_effect=lambda p: p), \
+                patch.object(worker, 'analysis_download', side_effect=fake_download), \
+                patch.object(worker, 'download_asset', return_value=None), \
+                patch.object(worker.subprocess, 'run', side_effect=fake_run):
+            res = worker.parse({'url': 'https://www.bilibili.com/video/BV1GJ411x7h7', 'platform': 'bilibili', 'video': True,
+                                'directory': temp, 'maxBytes': 20 * 1024 * 1024, 'maxDuration': 120})
+        self.assertEqual(res['video'], 'video.mp4')
+        self.assertEqual(res['timings']['mode'], 'bilibili_direct')
+        self.assertEqual(len(ffmpeg_calls), 1)
+        self.assertIn('-c', ffmpeg_calls[0])
+        self.assertEqual(set(downloaded), {
+            'https://upos-sz-mirrorcoso1.bilivideo.com/fast-v.m4s',
+            'https://upos-sz-mirrorcoso1.bilivideo.com/fast-a.m4s',
+        })
+
+    def test_douyin_direct_switches_to_backup_cdn_when_primary_fails(self):
+        attempts = []
+        info = {
+            'title': '抖音容错视频', 'description': '正文', 'uploader': '作者', 'duration': 10,
+            'webpage_url': 'https://www.douyin.com/video/7697185651174696610',
+            'formats': [{
+                'format_id': 'douyin-1', 'url': 'https://cdn-slow.example/v.mp4',
+                'backup_urls': ['https://cdn-fast.example/v.mp4'],
+                'ext': 'mp4', 'vcodec': 'h264', 'acodec': 'aac', 'filesize': 1024
+            }], 'thumbnails': []
+        }
+        def fake_download(url, target, _limit, referer=None):
+            attempts.append(url)
+            if 'cdn-slow' in url:
+                raise TimeoutError('slow node')
+            target.write_bytes(b'ok-video')
+        probe = types.SimpleNamespace(stdout=json.dumps({'format': {'duration': 10}, 'streams': [
+            {'codec_type': 'video', 'codec_name': 'h264'}, {'codec_type': 'audio', 'codec_name': 'aac'}
+        ]}).encode())
+        def fake_run(args, **_kwargs):
+            if args[0] == 'ffprobe':
+                return probe
+            Path(args[-1]).write_bytes(b'final-mp4')
+            return types.SimpleNamespace()
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(worker.shutil, 'which', return_value='/mock/bin'), \
+                patch.object(worker, 'install_network_guard'), patch('resource.setrlimit'), \
+                patch.object(worker, 'douyin_info', return_value=info), \
+                patch.object(worker, 'analysis_download', side_effect=fake_download), \
+                patch.object(worker.subprocess, 'run', side_effect=fake_run):
+            res = worker.parse({'url': 'https://www.douyin.com/video/7697185651174696610', 'platform': 'douyin', 'video': True,
+                                'directory': temp, 'maxBytes': 10 * 1024 * 1024, 'maxDuration': 30})
+        self.assertEqual(res['video'], 'video.mp4')
+        self.assertEqual(res['timings']['mode'], 'douyin_direct')
+        self.assertEqual(attempts, ['https://cdn-slow.example/v.mp4', 'https://cdn-fast.example/v.mp4'])
 
 
 if __name__ == '__main__':

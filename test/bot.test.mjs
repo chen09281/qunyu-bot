@@ -8,6 +8,8 @@ import { createHmac } from 'node:crypto';
 import { createApplication } from '../src/server.mjs';
 import { Bot, extractPrompt } from '../src/bot.mjs';
 import { cleanGroupReply } from '../src/reply.mjs';
+import { buildSystemPrompt } from '../src/persona.mjs';
+import { PromptAssembler } from '../src/tavern/prompt-assembler.mjs';
 import { defaultConfig, validatePatch } from '../src/config.mjs';
 
 const event = (overrides = {}) => ({ post_type: 'message', message_type: 'group', self_id: 10001, user_id: 10002, group_id: 10003, message_id: 1,
@@ -19,12 +21,94 @@ async function until(check) {
   throw new Error('异步任务未在预期时间内完成');
 }
 
-test('群回复去除来源附录和引用编号，保留正文、必要网址和代码', () => {
+test('不使用其他账号的下线事件改变当前 QQ 的连接状态', () => {
+  const bot = Object.create(Bot.prototype);
+  bot.store = { config: { botId: '' } };
+  bot.selfId = '10001';
+  bot.log = () => {};
+  const offline = [];
+  bot.onNapcatOfflineEvent = detail => offline.push(detail);
+  const notice = { post_type: 'notice', notice_type: 'bot_offline', reason: '登录已失效' };
+  for (const self_id of [undefined, 10002]) assert.equal(bot.receive({ ...notice, self_id }).ignored, 'napcat_offline_account');
+  assert.equal(bot.selfId, '10001');
+  assert.equal(offline.length, 0);
+  assert.equal(bot.receive({ ...notice, self_id: 10001 }).offline, true);
+  assert.equal(offline.length, 1);
+  assert.equal(offline[0].kind, 'kicked');
+  bot.receive({ post_type: 'meta_event', meta_event_type: 'lifecycle', sub_type: 'disconnect', self_id: 10001 });
+  assert.equal(offline[1].kind, 'lifecycle_offline');
+});
+
+test('实际发送认证失败进入运维熔断，普通在线查询不解除，真实发送成功后唤醒订阅', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'qqbot-session-recovery-'));
+  const app = await createApplication({ dataDir, initialPassword: 'password8', operationsAutoStart: false,
+    bilibiliAutoStart: false, douyinAutoStart: false, subscriptionAutoStart: false, serverStatusAutoStart: false });
+  await listen(app.server);
+  t.after(async () => { await close(app.server); await rm(dataDir, { recursive: true, force: true }); });
+  app.store.config.botId = '10001';
+  app.store.config.emailAlertsEnabled = false;
+  app.bot.selfId = '10001';
+  const online = { qq: { state: 'online' }, onebot: { reachable: true, online: true }, account: { userId: '10001', fromOnebot: true } };
+  app.napcat.status = async () => online;
+  app.store.config.allowedGroups = ['10003'];
+  app.subscriptions.upsert({ type: 'github', source: 'owner/repo', name: 'test', groups: ['10003'] });
+  const entry = app.subscriptions.state.entries[0];
+  entry.pending.push({ id: 'offline-update', groups: ['10003'], delivered: [] });
+  let woken = 0;
+  app.subscriptions.resetSendingBackoff = () => { woken++; };
+  app.bot.request = async () => ({ status: 'failed', retcode: 200, wording: 'w21 身份验证失败' });
+  await assert.rejects(app.bot.onebot('send_group_msg'));
+  assert.equal(app.operations.status().recovery.circuitKind, 'manual');
+  await until(() => !app.operations.busy);
+  await app.operations.tick();
+  assert.equal(app.operations.describeConnection(online).qq.state, 'offline');
+  assert.equal(app.operations.qqDeliveryState(), 'verify');
+  assert.equal(woken, 1);
+  assert.equal(entry.pending.length, 0, '核验连接前先跳过上次会话的积压');
+  assert.ok(entry.seen.includes('offline-update'));
+  const cutoff = app.subscriptions.state.qqLoginAt;
+  app.bot.request = async () => ({ status: 'ok', retcode: 0, data: { message_id: 1 } });
+  await app.bot.onebot('send_group_msg');
+  await until(() => woken === 2);
+  assert.equal(app.subscriptions.state.qqLoginAt, cutoff);
+  assert.equal(app.operations.qqDeliveryState(), 'ready');
+  assert.equal(app.operations.describeConnection(online).qq.state, 'online');
+  assert.equal(app.operations.status().recovery.circuitOpen, false);
+});
+
+test('群回复去除来源附录、引用编号与 Markdown 符号，保留正文、必要网址、脱敏星号和代码', () => {
   assert.equal(cleanGroupReply('结论正确[1]，补充说明【2】。\n\n**参考来源：**\n1. https://example.com\n2. https://other.example'), '结论正确，补充说明。');
   assert.equal(cleanGroupReply('答案[^1]。\n[^1]: https://example.com\n来源：https://example.com'), '答案。');
   assert.equal(cleanGroupReply('答案[1](https://example.com)。（来源：https://example.com）'), '答案。');
-  assert.equal(cleanGroupReply('用户需要的网址：https://example.com\n```js\nconst a = [1];\n```'), '用户需要的网址：https://example.com\n```js\nconst a = [1];\n```');
-  assert.equal(cleanGroupReply('正文\n## 来源\nhttps://example.com\n## 结论\n总结内容'), '正文\n## 结论\n总结内容');
+  assert.equal(cleanGroupReply('用户需要的网址：https://example.com\n```js\nconst a = [1];\nconst b = 2 * 3;\n```'), '用户需要的网址：https://example.com\nconst a = [1];\nconst b = 2 * 3;');
+  assert.equal(cleanGroupReply('正文\n## 来源\nhttps://example.com\n## 结论\n总结内容'), '正文\n结论\n总结内容');
+
+  // 真实群聊常见加粗、斜体、标题、列表、引用与畸形空格星号清洗
+  const screenshotSample = [
+    '- **上半张「刀剑神域时间线：2026」 **：这个确实是《刀剑神域》剧场版《序列之争》里的桐人和亚丝娜，故事发生的时间线就在 **2026 年 **。',
+    '- **下半张「你好世界时间线：2027」 **：下面这位**根本不是雪之下雪乃**，是 2019 年动画电影**《你好世界》（HELLO WORLD） **的女主角——**一行瑠璃**。'
+  ].join('\n');
+  assert.equal(cleanGroupReply(screenshotSample), [
+    '· 上半张「刀剑神域时间线：2026」：这个确实是《刀剑神域》剧场版《序列之争》里的桐人和亚丝娜，故事发生的时间线就在 2026 年。',
+    '· 下半张「你好世界时间线：2027」：下面这位根本不是雪之下雪乃，是 2019 年动画电影《你好世界》（HELLO WORLD）的女主角——一行瑠璃。'
+  ].join('\n'));
+
+  assert.equal(cleanGroupReply('### 重点结论\n> 这是引用\n---\n***重要提示***：请运行 `npm test` 并查看 [文档](https://example.com/a_b_c) ~~旧方案~~ __注意__'), '重点结论\n这是引用\n重要提示：请运行 npm test 并查看 文档（https://example.com/a_b_c） 旧方案 注意');
+
+  // 保护边界：数学乘号、脱敏星号、标识符下划线不被误伤
+  assert.equal(cleanGroupReply('结果是 3 * 4 * 5 = 60，账号 138****1234，变量名 foo_bar_baz，网址 https://example.com/a_b_c'), '结果是 3 * 4 * 5 = 60，账号 138****1234，变量名 foo_bar_baz，网址 https://example.com/a_b_c');
+});
+
+test('系统提示词与酒馆协议明确约束 QQ 聊天禁用 Markdown 排版符号', () => {
+  const sys = buildSystemPrompt(defaultConfig());
+  assert.match(sys, /不支持 Markdown 渲染/);
+  assert.match(sys, /严禁使用/);
+  const assembled = PromptAssembler.assembleMessages({
+    card: { name: '测试角色', system_prompt: '测试' },
+    userName: '群友',
+    prompt: '你好'
+  });
+  assert.match(assembled.messages[0].content, /禁止使用 \*\*、\*、###/);
 });
 
 test('只提取真实 @ 自己的群消息', () => {
@@ -270,4 +354,106 @@ test('完整 HTTP 链路：鉴权、配置、消息筛选、DeepSeek 调用、QQ
   assert.equal((await admin('login', 'POST', { username: 'admin', password: 'next1234' })).status, 200);
   const restart = await createApplication({ dataDir: dir });
   assert.equal(restart.store.config.deepseekKey, 'ds-secret'); assert.equal(restart.store.config.enabled, false); restart.bot.close();
+});
+
+test('Webhook 签名校验失败记录状态并在 Bot 周期清理释放音乐/临时残留', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'qqbot-bot-reg-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const app = await createApplication({ dataDir: dir, initialPassword: 'test1234', bilibiliAutoStart: false, douyinAutoStart: false, checkinAutoStart: false, subscriptionAutoStart: false });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { app.server.closeAllConnections(); await new Promise(resolve => app.server.close(resolve)); });
+  const serverUrl = `http://127.0.0.1:${app.server.address().port}`;
+  const badSig = await fetch(`${serverUrl}/onebot/events`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Signature': 'sha1=0000000000000000000000000000000000000000' },
+    body: JSON.stringify({ post_type: 'message' })
+  });
+  assert.equal(badSig.status, 401);
+  assert.ok(app.bot.lastWebhookAuthFailureAt > 0);
+
+  // music runMusic 在遇到 qqSessionInvalid 时不再二次发提示重试
+  let musicSendCalls = 0;
+  app.store.save({ enabled: true, allowedGroups: ['10003'] });
+  app.bot.music = { prepare: async () => ({ title: '纸飞机', mode: 'preview', notice: '', file: 'file:///voice.m4a', cleanup() {} }) };
+  app.bot.onebot = async () => {
+    musicSendCalls += 1;
+    throw Object.assign(new Error('QQ 登录已失效'), { qqSessionInvalid: true });
+  };
+  await app.bot.runMusic(event('播放纸飞机'), { type: 'song', title: '纸飞机' });
+  assert.equal(musicSendCalls, 1);
+});
+
+test('全局 /帮助 指令发送总览图片，渲染失败回退纯文本，未授权会话不响应', async t => {
+  const { parseGlobalHelpCommand, globalHelpText } = await import('../src/command-utils.mjs');
+  assert.deepEqual(parseGlobalHelpCommand({ message: [{ type: 'text', data: { text: '/帮助' } }] }), { type: 'global_help' });
+  assert.deepEqual(parseGlobalHelpCommand({ message: [{ type: 'text', data: { text: '#菜单' } }] }), { type: 'global_help' });
+  assert.deepEqual(parseGlobalHelpCommand({ message: [{ type: 'text', data: { text: '/help' } }] }), { type: 'global_help' });
+  assert.equal(parseGlobalHelpCommand({ message: [{ type: 'text', data: { text: '/帮助 具体问题' } }] }), null);
+
+  const sent = [];
+  let shouldFailHelp = false;
+  const store = { config: { ...defaultConfig(), enabled: true, allowedGroups: ['10003'], allowedPrivateUsers: ['10002'] } };
+  const bot = new Bot(store, undefined, null, null, {
+    helpImage: {
+      async create() {
+        if (shouldFailHelp) throw new Error('chromium missing');
+        return 'base64://OVERVIEW_HELP';
+      },
+      cancel() {}
+    }
+  });
+  t.after(() => bot.close());
+  bot.onebot = async (action, params) => { sent.push({ action, params }); return { message_id: sent.length }; };
+
+  // 未授权群被忽略
+  assert.equal(bot.receive(event({ group_id: 99999, message: [{ type: 'text', data: { text: '/帮助' } }] })).ignored, 'group_not_allowed');
+
+  // 群聊触发发送图片
+  assert.equal(bot.receive(event({ message_id: 501, message: [{ type: 'text', data: { text: '/帮助' } }] })).accepted, true);
+  await Promise.all([...bot.helpJobs]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].action, 'send_group_msg');
+  assert.deepEqual(sent[0].params.message, [{ type: 'image', data: { file: 'base64://OVERVIEW_HELP' } }]);
+
+  // 重复事件去重
+  assert.equal(bot.receive(event({ message_id: 501, message: [{ type: 'text', data: { text: '/帮助' } }] })).ignored, 'duplicate');
+
+  // 图片生成失败时在私聊回退为纯文本帮助菜单
+  shouldFailHelp = true;
+  assert.equal(bot.receive({
+    post_type: 'message', message_type: 'private', self_id: 10001, user_id: 10002, message_id: 502,
+    message: [{ type: 'text', data: { text: '/指令' } }]
+  }).accepted, true);
+  await Promise.all([...bot.helpJobs]);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].action, 'send_private_msg');
+  assert.equal(sent[1].params.message[0].data.text, globalHelpText());
+});
+
+test('启动自动清理历史 botId 配置，保存与收消息始终自动使用当前登录账号', async t => {
+  const { writeFile } = await import('node:fs/promises');
+  const { openStore } = await import('../src/config.mjs');
+  const dataDir = await mkdtemp(join(tmpdir(), 'qqbot-dynamic-account-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  await writeFile(join(dataDir, 'config.json'), JSON.stringify({ enabled: true, botId: '3401331150', allowedGroups: ['10003'], deepseekKey: 'TEST_KEY' }));
+  const store = await openStore(dataDir);
+  assert.equal(store.config.botId, '', '历史 config.json 中的 botId 应在启动时自动清空');
+  const persisted = JSON.parse(await readFile(join(dataDir, 'config.json'), 'utf8'));
+  assert.equal(persisted.botId, '');
+  store.save({ botId: '3401331150' });
+  assert.equal(store.config.botId, '', '兼容旧入参但不再写入固定 botId');
+
+  const bot = new Bot(store);
+  t.after(() => bot.close());
+  const replies = [];
+  bot.completion = async () => ({ text: '收到', usage: { total_tokens: 1 } });
+  bot.onebot = async (action, params) => { replies.push({ action, params }); return { message_id: replies.length }; };
+  assert.deepEqual(bot.receive(event({
+    self_id: 3865033985,
+    message_id: 901,
+    message: [{ type: 'at', data: { qq: '3865033985' } }, { type: 'text', data: { text: ' 你好' } }]
+  })), { accepted: true });
+  await until(() => bot.active === 0 && replies.length === 1);
+  assert.equal(bot.selfId, '3865033985');
+  assert.equal(bot.logs.some(item => /不一致/.test(item.message)), false);
 });

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { DouyinBrowser, chromiumPath } from './douyin-browser.mjs';
 import { normalizeCookies } from './link-cookies.mjs';
+import { clearPersistentProfile } from './xvfb.mjs';
 
 const interval = 6 * 3600000, ttl = 180000;
 const pending = state => ['waiting_scan', 'scanned', 'confirming', 'verification_required'].includes(state);
@@ -33,8 +34,10 @@ function write(file, data) {
 
 export class DouyinSession {
   constructor(dataDir, cookies, { browserFactory = () => new DouyinBrowser(), available = () => Boolean(chromiumPath()), now = Date.now,
+    profileDir = join(dataDir, 'douyin-browser-profile'), onClearProfile = () => {},
     onUpdate = () => {}, log = () => {} } = {}) {
     this.file = join(dataDir, 'douyin-session.json'); this.cookies = cookies; this.browserFactory = browserFactory;
+    this.profileDir = profileDir; this.onClearProfile = onClearProfile;
     this.available = available; this.now = now; this.onUpdate = onUpdate; this.log = log;
     this.data = read(this.file); this.version = 0; this.busy = false;
     if (this.data.cookieHash !== hash(cookies.read('douyin'))) this.data = { autoCheck: this.data.autoCheck !== false, state: cookies.info('douyin').configured ? 'imported' : 'unconfigured' };
@@ -51,9 +54,18 @@ export class DouyinSession {
   schedule() {
     clearTimeout(this.timer);
     if (!this.started || this.closed || this.data.autoCheck === false || !this.cookies.info('douyin').configured || !this.available()) return;
-    if (!this.data.nextCheckAt) this.save({ nextCheckAt: this.now() + interval });
+    if (!this.data.nextCheckAt) {
+      const initial = this.data.state === 'imported' && !this.data.lastCheckedAt ? 30000 : interval;
+      this.save({ nextCheckAt: this.now() + initial });
+    }
     const delay = this.data.nextCheckAt ? Math.max(30000, Math.min(interval, this.data.nextCheckAt - this.now())) : interval;
     this.timer = setTimeout(() => { if (!this.qr || !pending(this.qr.state)) void this.check().catch(() => {}).finally(() => this.schedule()); else this.schedule(); }, delay); this.timer.unref();
+  }
+  scheduleEarlyCheck(delayMs = 30000) {
+    if (this.closed || !this.cookies.info('douyin').configured || !this.available()) return;
+    const target = this.now() + delayMs;
+    if (!this.data.nextCheckAt || this.data.nextCheckAt > target) this.save({ nextCheckAt: target });
+    this.schedule();
   }
   configure(autoCheck) { if (typeof autoCheck !== 'boolean') throw new Error('自动检查参数错误'); this.save({ autoCheck }); this.schedule(); return this.status(); }
   async exclusive(operation) {
@@ -89,6 +101,8 @@ export class DouyinSession {
   importCookie(content) {
     const normalized = content ? normalizeCookies(content, platform) : null;
     this.version++; this.qr = null; this.stopBrowser();
+    try { this.onClearProfile(); } catch {}
+    try { clearPersistentProfile(this.profileDir); } catch {}
     const result = normalized ? this.cookies.save('douyin', normalized.text) : this.cookies.clear('douyin');
     this.save({ cookieHash: hash(this.cookies.read('douyin')), state: normalized ? 'imported' : 'unconfigured',
       detail: normalized ? 'Cookie 已导入，可立即检查是否有效。' : '请用抖音 App 扫码登录。', lastCheckedAt: null, lastSavedAt: normalized ? this.now() : null, nextCheckAt: null });
@@ -165,13 +179,13 @@ export class DouyinSession {
     });
   }
   async verification(input) {
-    return this.exclusive(async version => {
-      if (this.qr?.state !== 'verification_required' || !this.browser) throw new Error('当前没有等待处理的抖音身份验证，请先检查扫码状态');
-      this.expireQr();
-      if (!this.browser) throw new Error('验证会话已过期，请重新扫码');
-      const result = input ? await this.browser.verificationInteract(input) : await this.browser.verificationView();
-      this.active(version); return result;
-    });
+    if (this.closed) throw new Error('登录服务已停止');
+    if (this.qr?.state !== 'verification_required' || !this.browser) throw new Error('当前没有等待处理的抖音身份验证，请先检查扫码状态');
+    const version = this.version;
+    this.expireQr();
+    if (!this.browser) throw new Error('验证会话已过期，请重新扫码');
+    const result = input ? await this.browser.verificationInteract(input) : await this.browser.verificationView();
+    this.active(version); return result;
   }
   cancel() { this.version++; this.qr = null; this.stopBrowser(); return this.status(); }
   close() { if (this.closed) return; this.closed = true; this.version++; clearTimeout(this.timer); this.stopBrowser(); }

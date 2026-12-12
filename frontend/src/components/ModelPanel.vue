@@ -12,7 +12,7 @@ const view = computed({
   set: value => { c.state.modelTab = value; }
 });
 const tabs = { library: '模型库与分配', capabilities: '能力开关', rules: '响应规则', usage: '用量与计费' };
-const editableKeys = ['webSearchEnabled', 'imageRecognitionEnabled', 'documentGenerationEnabled', 'memoryEnabled', 'contextTurns', 'cooldownSeconds', 'timeoutSeconds', 'timeoutUnlimited', 'maxPromptLength', 'maxReplyLength'];
+const editableKeys = ['webSearchEnabled', 'platformLookupEnabled', 'browserUseEnabled', 'browserUseScope', 'browserUseMaxSteps', 'reverseImageSearchEnabled', 'serpApiKey', 'imageRecognitionEnabled', 'documentGenerationEnabled', 'memoryEnabled', 'contextTurns', 'cooldownSeconds', 'timeoutSeconds', 'timeoutUnlimited', 'maxPromptLength', 'maxReplyLength'];
 const effectiveRoutes = computed(() => {
   const cfg = c.state.config || {};
   const profiles = cfg.modelProfiles || [];
@@ -93,7 +93,32 @@ function toggleTimeout() {
           <label class="capability-toggle"><input v-model="c.state.model.webSearchEnabled" name="webSearchEnabled" type="checkbox"><span>联网搜索与找图<small>结合最多 5 条搜索结果回答；群内 @机器人或在授权私聊说「找一张…的图片」可读取最多 3 个网页并发送相关图片，每次最多 3 张、单张最多 6 MiB。同时受所选模型档案是否允许联网的限制；这是搜索已有图片，非 AI 绘图。</small></span></label>
         </div>
         <div class="vision-settings">
+          <label class="capability-toggle"><input v-model="c.state.model.platformLookupEnabled" name="platformLookupEnabled" type="checkbox"><span>平台主页与动态网页查询（快轨）<small>按需调用工具查询 B 站 UP 主、抖音博主公开主页资料（含平台返回的 IP 属地，复用后台只读 Cookie，内置 10 分钟缓存与冷却保护）以及无痕渲染读取动态网页正文。需要支持工具调用的模型。</small></span></label>
+        </div>
+        <div class="vision-settings">
+          <label class="capability-toggle"><input v-model="c.state.model.browserUseEnabled" name="browserUseEnabled" type="checkbox"><span>沙箱浏览器自主浏览（Browser Use · 慢轨）<small>允许模型在无痕只读的容器 Chromium 中打开任意公网网页并多步点击、站内搜索或翻页查看。自动拦截所有内网/回环地址、禁止填写密码字段、遇验证码立即停止且不注入任何个人 Cookie。</small></span></label>
+          <div v-if="c.state.model.browserUseEnabled" class="field-grid">
+            <label class="reasoning-field">可用范围
+              <select v-model="c.state.model.browserUseScope" name="browserUseScope">
+                <option value="authorized">授权群聊与白名单私聊</option>
+                <option value="private_only">仅白名单私聊</option>
+              </select>
+            </label>
+            <label class="reasoning-field">单次最大浏览步数
+              <input v-model.number="c.state.model.browserUseMaxSteps" name="browserUseMaxSteps" type="number" min="1" max="12" required>
+              <small>默认 6 步（范围 1–12），防止无限跳转或消耗过多 Token。</small>
+            </label>
+          </div>
+        </div>
+        <div class="vision-settings">
           <label class="capability-toggle"><input v-model="c.state.model.imageRecognitionEnabled" name="imageRecognitionEnabled" type="checkbox"><span>图片识别<small>群内 @机器人并附图或引用图片；授权私聊直接附图或引用图片。每次最多 4 张，优先读取 QQ 原图；大图自动附加无损细节切片，便于识别小字。支持 JPEG、PNG、GIF、WebP。具体使用的识图模型请在「模型库与分配」指定。</small></span></label>
+        </div>
+        <div class="vision-settings">
+          <label class="capability-toggle"><input v-model="c.state.model.reverseImageSearchEnabled" name="reverseImageSearchEnabled" type="checkbox"><span>以图搜图（百度识图 + 可选 Google Lens）<small>在收到图片或 15 分钟内追问图片出处时，允许模型主动调用工具上传原图反查博主、角色与原帖来源，并配合看图后的精准文本搜索交叉核对。默认优先使用百度识图，遇验证码自动停止；配置下方可选 Google Lens API Key（支持 SerpApi / SearchApi.io）后可自动补充或交叉核对。</small></span></label>
+          <label v-if="c.state.model.reverseImageSearchEnabled" class="reasoning-field">Google Lens API Key（可选，兼容 SerpApi / SearchApi.io）
+            <input v-model="c.state.model.serpApiKey" name="serpApiKey" type="password" maxlength="512" autocomplete="new-password" :placeholder="c.state.config.serpApiKeyConfigured ? '已配置密钥，留空保持不变' : '可选，未配置时仅使用百度识图'">
+            <small>保存后不回显；留空不会覆盖已保存的密钥。64 位十六进制密钥走 SerpApi，其他密钥走 SearchApi.io。</small>
+          </label>
         </div>
         <div class="vision-settings"><label class="capability-toggle"><input v-model="c.state.model.documentGenerationEnabled" name="documentGenerationEnabled" type="checkbox"><span>文档生成<small>群内 @机器人或在授权私聊说「生成一份 Word 文档」「把上面的内容导出为 PDF」，由当前分配的文档模型撰写并发送文件。支持 DOCX、PDF、Markdown、TXT，可一次导出多个格式。单份最多 10 MiB，不受聊天回复字数限制；需要支持工具调用的模型；群聊还需群文件上传权限。</small></span></label></div>
         <div class="vision-settings">
@@ -121,7 +146,7 @@ function toggleTimeout() {
 <style scoped>
 .effective-banner { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-bottom: 18px; }
 .effective-chip { display: flex; flex-direction: column; gap: 4px; padding: 11px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface, #fff); min-width: 0; }
-.effective-chip.library { border-color: rgba(109, 153, 112, 0.45); background: rgba(109, 153, 112, 0.06); }
+.effective-chip.library { border-color: var(--accent-border, #cddaf2); background: var(--accent-soft, #eef2fc); }
 .effective-label { font-size: 11px; color: var(--muted); }
 .effective-model { font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .effective-source { font-size: 10px; color: var(--green); }
@@ -145,7 +170,7 @@ function toggleTimeout() {
 .model-list-note { font-size: 11px; color: var(--muted); margin: 18px 0; }
 .model-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
 .model-option { display: flex; align-items: center; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 9px; cursor: pointer; }
-.model-option.selected { border-color: #6d9970; background: var(--soft); }
+.model-option.selected { border-color: var(--accent, #4669ac); background: var(--soft); }
 .model-option input { width: 16px; height: 16px; margin: 0; flex-shrink: 0; accent-color: var(--green); }
 .model-option strong { display: block; font-size: 13px; font-weight: 550; }
 .model-option code, .model-option small { display: block; margin-top: 7px; color: var(--muted); font-size: 10px; }

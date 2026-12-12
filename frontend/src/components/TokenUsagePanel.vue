@@ -578,7 +578,7 @@ watch(() => c.state.authenticated, auth => { if (auth) void load(); });
     </template>
     <p v-if="pricingOnly && state.error" class="error-text">{{ state.error }}</p>
     <!-- Tab 3: 官方价目表与计费设置 -->
-    <div v-if="activeTab === 'pricing'" class="pricing-tab-stack">
+    <div v-if="activeTab === 'pricing'" class="pricing-tab-stack" :class="{ 'is-pricing-only': pricingOnly }">
       <article class="card panel">
         <div class="panel-heading">
           <div>
@@ -679,7 +679,12 @@ watch(() => c.state.authenticated, auth => { if (auth) void load(); });
         </section>
 
         <details class="legacy-rules-disclosure">
-          <summary>旧版 DeepSeek 模型（deepseek-chat / deepseek-reasoner）与自定义分时窗口设置</summary>
+          <summary class="legacy-rules-summary">
+            <span class="legacy-rules-copy">
+              <strong>旧版 DeepSeek 模型（deepseek-chat / deepseek-reasoner）与自定义分时窗口设置</strong>
+              <small>点击展开配置北京时间分时优惠窗口与旧版模型单价</small>
+            </span>
+          </summary>
           <div class="legacy-rules-body">
             <label class="capability-toggle">
               <input v-model="state.draft.discountEnabled" type="checkbox">
@@ -801,33 +806,55 @@ watch(() => c.state.authenticated, auth => { if (auth) void load(); });
 .day-model-chip.tool-chip { background: #f2f7ff; border-color: #d4e2fa; color: #2b4c7e; }
 
 .pricing-tab-stack { display: flex; flex-direction: column; gap: 20px; }
+.pricing-tab-stack.is-pricing-only { gap: 22px; }
+.pricing-tab-stack.is-pricing-only > .card.panel { background: #f8faff; border: 1px solid #dfe6f4; box-shadow: none; border-radius: 16px; padding: 22px 24px; }
+.pricing-tab-stack.is-pricing-only .panel-heading { margin-bottom: 18px; gap: 16px; flex-wrap: wrap; }
+.pricing-tab-stack.is-pricing-only .panel-heading p { margin: 6px 0 0; font-size: 13px; line-height: 1.7; }
+.pricing-tab-stack.is-pricing-only .table-wrap { background: #ffffff; border: 1px solid var(--line); border-radius: 14px; }
+.pricing-tab-stack.is-pricing-only .save-bar { margin: 22px 0 0; padding-top: 18px; border-top: 1px solid var(--line); }
+
 .price-model { display: block; margin-top: 6px; overflow-wrap: anywhere; }
 .price-extras { min-width: 230px; max-width: 400px; white-space: normal; }
 .price-extras span, .price-extras small { display: block; margin-top: 4px; }
 .official-price-table { table-layout: fixed; min-width: 720px; white-space: normal; }
-.official-price-table th, .official-price-table td { padding: 16px 12px; vertical-align: top; }
+.official-price-table th, .official-price-table td { padding: 16px 14px; vertical-align: top; }
 .official-price-table th:first-child { width: 24%; }
-.official-price-table th:nth-child(2) { width: 12%; }
-.official-price-table th:nth-child(3), .official-price-table th:nth-child(4), .official-price-table th:nth-child(5) { width: 9%; }
+.official-price-table th:nth-child(2) { width: 11%; }
+.official-price-table th:nth-child(3), .official-price-table th:nth-child(4), .official-price-table th:nth-child(5) { width: 10%; }
 .official-price-table .price-extras { min-width: 0; }
 
-.rate-box { padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: #fbfcff; }
+.field-grid label { display: flex; flex-direction: column; gap: 6px; margin: 0; font-size: 13px; color: #425675; }
+.field-grid input, .field-grid select { margin-top: 0; min-height: 40px; }
+
+.rate-box { padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: #ffffff; }
 .rate-box h3 { margin: 0 0 14px; font-size: 15px; }
 .custom-rate-box { margin-top: 4px; }
-.three-cols { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
-.four-cols { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
-.custom-model-list { display: flex; flex-direction: column; gap: 14px; margin: 14px 0; }
-.custom-rate-row { padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: white; }
-.custom-rate-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.three-cols { grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 14px 16px; }
+.four-cols { grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 14px 16px; }
+.custom-model-list { display: flex; flex-direction: column; gap: 16px; margin: 16px 0; }
+.custom-rate-row { padding: 18px 20px; border: 1px solid var(--line); border-radius: 12px; background: #fcfdff; }
+.custom-rate-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
 .inline-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; margin-left: auto; }
 .inline-check input { width: 15px; height: 15px; margin: 0; }
-.add-custom-rate { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--line); }
-.add-custom-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
+.add-custom-rate { margin-top: 18px; padding-top: 18px; border-top: 1px dashed var(--line); }
+.add-custom-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
 
-.legacy-rules-disclosure { margin-top: 18px; border: 1px solid var(--line); border-radius: 14px; background: #fafbfc; padding: 14px 18px; }
-.legacy-rules-disclosure summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted); user-select: none; }
-.legacy-rules-body { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.legacy-rules-disclosure { margin-top: 18px; border: 1px solid #dfe6f4; border-radius: 14px; background: #ffffff; padding: 0; overflow: hidden; transition: border-color 0.16s; }
+.legacy-rules-disclosure[open] { border-color: #c5d4ef; }
+.legacy-rules-summary { display: flex; align-items: center; gap: 14px; padding: 14px 18px; cursor: pointer; list-style: none; user-select: none; transition: background-color 0.15s; }
+.legacy-rules-summary::marker { content: ""; }
+.legacy-rules-summary::-webkit-details-marker { display: none; }
+.legacy-rules-summary:hover { background: #f6f8fe; }
+.legacy-rules-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.legacy-rules-copy strong { font-size: 14px; font-weight: 600; color: var(--ink); }
+.legacy-rules-copy small { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.legacy-rules-summary::after { flex: 0 0 auto; content: '⌄'; color: var(--accent); font-size: 19px; line-height: 1; transition: transform 0.15s; }
+.legacy-rules-disclosure:not([open]) .legacy-rules-summary::after { transform: rotate(-90deg); }
+.legacy-rules-body { margin-top: 0; padding: 18px 20px 20px; border-top: 1px solid var(--line); background: #fbfcff; }
+.capability-toggle { display: flex; align-items: flex-start; gap: 10px; margin: 0; cursor: pointer; }
+.capability-toggle input { width: 16px; height: 16px; margin-top: 3px; flex-shrink: 0; }
+.capability-toggle small { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); }
 .time-window-grid { margin-top: 16px; max-width: 480px; }
-.rate-sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; margin-top: 18px; }
+.rate-sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 18px; margin-top: 18px; }
 .danger-text { color: #b42318; }
 </style>

@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' file: data:">
+<title>群聊娱乐工坊指南</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:1080px;color:#27243d;font-family:"Noto Sans CJK SC","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+body{font-size:24px;line-height:1.55;background:#f8f5fc}
+h1,h2,h3,p{margin:0}
+.poster{
+  height:2760px;
+  padding:42px 46px 34px;
+  display:flex;
+  flex-direction:column;
+  gap:20px;
+  position:relative;
+  overflow:hidden;
+  background:
+    radial-gradient(circle at 8% 0%,#ffedd5 0,transparent 30%),
+    radial-gradient(circle at 95% 38%,#ede9fe 0,transparent 35%),
+    radial-gradient(circle at 15% 90%,#fce7f3 0,transparent 30%),
+    radial-gradient(#e4d8ee 1px,transparent 1px),
+    #fbf8fe;
+  background-size:auto,auto,auto,24px 24px,auto;
+}
+.poster::before{content:"";position:absolute;inset:18px;border:2px solid #fff;border-radius:34px;pointer-events:none}
+.poster>*{flex-shrink:0}
+header{padding:6px 10px 4px;position:relative;padding-right:250px}
+.eyebrow{
+  display:inline-block;
+  font-size:19px;
+  font-weight:700;
+  letter-spacing:3px;
+  color:#9333ea;
+  background:#ffffffd9;
+  border:1px solid #e9d5ff;
+  border-radius:100px;
+  padding:6px 16px;
+}
+h1{font-size:66px;line-height:1.18;letter-spacing:2px;font-weight:800;color:#2e1065;margin-top:14px}
+.subtitle{font-size:22.5px;color:#5b4b75;margin-top:10px;line-height:1.65}
+.subtitle b{font-size:21px;font-weight:600;color:#7e22ce}
+.badge-pill{
+  position:absolute;
+  right:10px;
+  top:12px;
+  background:linear-gradient(135deg,#fff7ed,#f3e8ff);
+  border:2px solid #fff;
+  border-radius:24px;
+  padding:16px 24px;
+  text-align:center;
+  box-shadow:0 8px 24px #7e22ce14;
+}
+.badge-pill strong{display:block;font-size:29px;color:#b45309;letter-spacing:1px}
+.badge-pill span{display:block;font-size:18px;color:#7e22ce;margin-top:4px}
+
+.panel{
+  border:2px solid #fff;
+  border-radius:26px;
+  background:#fffffff5;
+  padding:22px 26px;
+  box-shadow:0 6px 20px #581c870c;
+}
+h2{font-size:30px;line-height:1.35;font-weight:750;color:#2e1065;display:flex;align-items:center}
+.number{
+  font-size:21px;
+  display:inline-grid;
+  place-items:center;
+  width:46px;
+  height:38px;
+  border-radius:12px;
+  background:#fef3c7;
+  color:#b45309;
+  margin-right:13px;
+  font-weight:800;
+  flex-shrink:0;
+}
+.number.pink{background:#fce7f3;color:#be185d}
+.number.violet{background:#ede9fe;color:#6d28d9}
+.number.blue{background:#e0f2fe;color:#0369a1}
+
+.command{
+  font-family:"Noto Sans Mono CJK SC","PingFang SC",sans-serif;
+  color:#7e22ce;
+  font-weight:700;
+  white-space:nowrap;
+}
+.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+.cmd-card{
+  background:#fffaf2;
+  border:1px solid #fde6c4;
+  border-radius:16px;
+  padding:16px 18px;
+}
+.cmd-card .command{font-size:24px;color:#b45309;display:block;margin-bottom:6px}
+.cmd-card p{font-size:21px;color:#5c4b37;line-height:1.5}
+
+.cmd-card.pink{background:#fdf6fa;border-color:#f9d8eb}
+.cmd-card.pink .command{color:#be185d}
+.cmd-card.pink p{color:#66495a}
+
+.cmd-card.violet{background:#f9f6fe;border-color:#e8defd}
+.cmd-card.violet .command{color:#6d28d9}
+.cmd-card.violet p{color:#52466e}
+
+.cmd-list{display:grid;gap:11px;margin-top:14px}
+.cmd-row{
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  gap:6px;
+  background:#f6fafe;
+  border:1px solid #d7ecfb;
+  border-left:6px solid #0284c7;
+  border-radius:14px;
+  padding:13px 18px;
+}
+.cmd-row .command{font-size:23px;color:#0369a1;background:#e0f2fe;padding:3px 10px;border-radius:8px}
+.cmd-row span{font-size:21px;color:#3d556b;line-height:1.5}
+
+.scope{
+  background:linear-gradient(120deg,#fef6ea,#faf5ff);
+  border-color:#fff;
+  padding:20px 26px;
+}
+.scope .scope-label{
+  display:inline-block;
+  font-size:18px;
+  font-weight:700;
+  letter-spacing:2px;
+  background:#fde8cc;
+  color:#9a3412;
+  padding:4px 14px;
+  border-radius:100px;
+  margin-bottom:8px;
+}
+.scope h2{font-size:29px;color:#7c2d12;display:block}
+.scope p{font-size:22px;color:#6c4f3d;margin-top:8px;line-height:1.58}
+
+.notice{
+  border-left:5px solid #9333ea;
+  border-radius:3px;
+  padding:4px 18px;
+  font-size:21px;
+  line-height:1.62;
+  color:#5b4b75;
+  margin:0 4px;
+}
+
+.document{
+  margin-top:auto;
+  background:linear-gradient(115deg,#fef3c7,#f3e8ff 65%,#fce7f3);
+  border:2px solid #fff;
+  border-radius:26px;
+  padding:22px 28px;
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:20px;
+}
+.document h2{font-size:28px;color:#4c1d95;display:block}
+.document p{font-size:22px;color:#5d4a7a;margin-top:6px;line-height:1.55}
+.document .command{
+  display:inline-block;
+  font-size:34px;
+  color:#7e22ce;
+  background:#ffffffeb;
+  border:1px solid #dfd2f9;
+  border-radius:15px;
+  padding:12px 24px;
+  box-shadow:0 4px 14px #7e22ce12;
+}
+.ending{
+  display:flex;
+  justify-content:space-between;
+  font-size:18px;
+  letter-spacing:1px;
+  color:#776891;
+  padding:0 6px;
+  margin-top:-4px;
+}
+</style>
+<main class="poster">
+  <header>
+    <div class="eyebrow">FUN WORKSHOP · 群聊娱乐与桌游指南</div>
+    <h1>娱乐工坊玩法</h1>
+    <p class="subtitle">运势签卡 · 群史语录 · 梗图工坊 · 十连模拟 · TRPG 骰娘 · 派对桌游<br><b>在授权群聊或白名单私聊直接发送 / 或 # 指令，无需 @ 机器人</b></p>
+    <div class="badge-pill">
+      <strong>高清卡片直出</strong>
+      <span>子功能可逐项开关</span>
+    </div>
+  </header>
+
+  <section class="panel">
+    <h2><span class="number">01</span>每日运势签与群聊风向日报</h2>
+    <div class="grid-2">
+      <div class="cmd-card">
+        <span class="command">/今日运势（/抽签）</span>
+        <p>每日固定生成带有个人 QQ 头像的宜忌运势签卡，支持群聊与私聊。</p>
+      </div>
+      <div class="cmd-card">
+        <span class="command">/群日报（/今日总结）</span>
+        <p>汇总本群今日龙王榜、深夜修仙榜与高频关键词，并附 AI 锐评。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2><span class="number pink">02</span>群史名场面语录与梗图制作</h2>
+    <div class="grid-2">
+      <div class="cmd-card pink">
+        <span class="command">/存语录 · /语录 [词]</span>
+        <p>回复群友金句发 /存语录 收入名人堂；/语录 随机生成黑底海报。</p>
+      </div>
+      <div class="cmd-card pink">
+        <span class="command">/删语录 编号</span>
+        <p>按语录编号删除本群收录的金句，或由管理员在后台批量查询清理。</p>
+      </div>
+      <div class="cmd-card pink">
+        <span class="command">/喜报 · /悲报 · /举牌 文案</span>
+        <p>瞬间生成喜报红金海报、悲报黑白框或看板娘举牌高清梗图。</p>
+      </div>
+      <div class="cmd-card pink">
+        <span class="command">/加字 上句|下句</span>
+        <p>附带或回复任意图片发送，为表情包自动叠加白底黑边双排字幕。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2><span class="number violet">03</span>四游十连抽卡模拟与欧非榜</h2>
+    <div class="grid-2">
+      <div class="cmd-card violet">
+        <span class="command">/十连 [游戏名]</span>
+        <p>支持 鸣潮 · 绝区零 · 明日方舟 · 终末地，内置大小保底与垫抽水位。</p>
+      </div>
+      <div class="cmd-card violet">
+        <span class="command">/欧非榜</span>
+        <p>查看本群十连累计抽数、出金率与平均出金水位排行榜。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2><span class="number blue">04</span>TRPG 跑团骰娘与派对桌游</h2>
+    <div class="cmd-list">
+      <div class="cmd-row">
+        <span class="command">.r [表达式] · .rh [表达式]</span>
+        <span>投掷跑团骰子（如 .r 2d6+3 伤害）；.rh 为暗骰，结果通过私聊单独发给你。</span>
+      </div>
+      <div class="cmd-row">
+        <span class="command">.ra 技能名 [检定值]</span>
+        <span>技能检定（如 .ra 侦查 65），自动判定大成功、极难成功、普通成功或大失败。</span>
+      </div>
+      <div class="cmd-row">
+        <span class="command">/海龟汤 开局 · /汤 问题</span>
+        <span>AI 担任裁判回答是/否/无关；支持 /汤 猜 答案、/海龟汤 提示、/海龟汤 揭晓。</span>
+      </div>
+      <div class="cmd-row">
+        <span class="command">/卧底 开局 · /加入 · /开始</span>
+        <span>3–10 人群聊卧底桌游：私聊自动分发词牌，发「/投票 @某人」完成放逐。</span>
+      </div>
+      <div class="cmd-row">
+        <span class="command">/发起投票 标题|选项1|选项2</span>
+        <span>群内发起一次投票（至少 2 个选项），30 分钟内有效；发「/投票 序号」参与。</span>
+      </div>
+      <div class="cmd-row">
+        <span class="command">/投票 序号 · /投票结果 · /结束投票</span>
+        <span>投出你的一票、查看实时票数进度，发起人或管理员可随时提前结束投票。</span>
+      </div>
+      <div class="cmd-row">
+        <span class="command">/帮我选 选项A|选项B</span>
+        <span>选择困难症救星：群聊与私聊都能用，随机替你拍板一个选项。</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel scope">
+    <div class="scope-label">PRIVACY FIRST · 匿名频次与词频统计</div>
+    <h2>不留存聊天原文的群日报设计</h2>
+    <p>「/群日报」仅在本地记录 7 天内的匿名发言计数与脱敏短词频次（自动剔除长数字、网址与 @ 信息），绝不存储完整聊天记录原文；娱乐子功能可在后台「插件 → 群聊娱乐工坊」逐项开关。</p>
+  </section>
+
+  <footer class="document">
+    <div>
+      <h2>同时还可查看全局指令或游戏礼包码卡片</h2>
+      <p>发送 /帮助 领全局总览；发送 /兑换码 或 /日历 查四游实时活动</p>
+    </div>
+    <div class="command">/帮助</div>
+  </footer>
+
+  <div class="ending">
+    <span>HAVE FUN TOGETHER · 群屿娱乐工坊</span>
+    <span>FORTUNE · MEMES · GACHA · TABLETOP</span>
+  </div>
+</main>
+</html>

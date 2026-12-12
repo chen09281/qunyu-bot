@@ -16,6 +16,7 @@ function fixture(t, patch = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'qqbot-scheduled-')); let now = utc('2026-10-24T03:59:59Z'), id = 100;
   const store = { config: { ...defaultConfig(), enabled: true, deepseekKey: 'PRIVATE_TEST_KEY', botId: '10001', allowedGroups: ['10003', { id: '10004', ds: true }, { id: '10005', ds: false }], webSearchEnabled: true, cooldownSeconds: 0, ...patch } };
   const bot = new Bot(store, undefined, null, null, { now: () => now });
+  bot.selfId = '10001';
   const scheduler = new ScheduledChat(dir, store, bot, { now: () => now }); bot.scheduledChat = scheduler;
   const requests = [], sent = [];
   bot.request = async (url, body) => { requests.push({ url, body }); return { choices: [{ message: { content: '咕噜，午饭要好好吃呀。' } }], usage: { total_tokens: 7 } }; };

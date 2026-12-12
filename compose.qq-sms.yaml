@@ -1,0 +1,33 @@
+name: qunyu
+
+# 可选旧协议短信登录辅助服务：与主 Compose 文件一起显式启用。
+# 不允许它隐式替换 NapCat；OneBot 地址必须在控制台中明确切换。
+services:
+  qq-sms-login:
+    build:
+      context: ./tools/qq-sms-login
+    restart: unless-stopped
+    mem_limit: 700m
+    pids_limit: 128
+    profiles: ["qq-sms"]
+    environment:
+      SMS_HELPER_TOKEN: ${QQ_SMS_LOGIN_TOKEN:?set QQ_SMS_LOGIN_TOKEN to a random value of at least 32 characters}
+      ONEBOT_ACCESS_TOKEN: ${QQ_SMS_ONEBOT_TOKEN:-}
+      ONEBOT_EVENT_URL: ${QQ_SMS_EVENT_URL:-http://qq-bot:3080/onebot/events}
+      ONEBOT_EVENT_SECRET: ${QQ_SMS_EVENT_SECRET:-}
+      QQ_SIGN_SERVER_URL: ${QQ_SIGN_SERVER_URL:-}
+      QQ_SIGN_SERVER_KEY: ${QQ_SIGN_SERVER_KEY:-}
+      QQ_SIGN_SERVER_AUTHORIZATION: ${QQ_SIGN_SERVER_AUTHORIZATION:-}
+    volumes:
+      - "${UBUNTU_DATA_DIR:-${BOT_DATA_DIR:-./data}}/gocq-sms:/data"
+    expose:
+      - "18080"
+      - "3000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  qq-bot:
+    depends_on:
+      - qq-sms-login

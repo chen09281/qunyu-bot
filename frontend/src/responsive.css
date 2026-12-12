@@ -64,7 +64,6 @@
   .hero p { font-size: 13px; }
   .hero-actions { gap: 12px; flex-wrap: wrap; }
   .hero-actions .text-button { font-size: 12px; background: transparent; }
-  .bot-art { position: absolute; right: -35px; top: 10px; width: 130px; height: 150px; opacity: .2; pointer-events: none; }
   .stat { padding: 18px 16px; }
   .stat > span { font-size: 12px; }
   .stat small { font-size: 11px; line-height: 1.7; }

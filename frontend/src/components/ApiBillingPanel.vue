@@ -395,9 +395,17 @@ onMounted(load);
 
     <UsageScopesPanel />
 
-    <details class="card panel">
-      <summary>后续估算的单价与高级设置</summary>
-      <TokenUsagePanel pricing-only />
+    <details class="card panel billing-advanced-disclosure">
+      <summary class="billing-advanced-summary">
+        <span class="billing-disclosure-copy">
+          <strong>后续估算的单价与高级设置</strong>
+          <small>查看官方模型参考价目表，或配置未收录 / 中转模型的自定义单价与分时优惠窗口。</small>
+        </span>
+        <span class="subtle-tag">价目表与计费规则</span>
+      </summary>
+      <div class="billing-advanced-body">
+        <TokenUsagePanel pricing-only />
+      </div>
     </details>
   </div>
 </template>
@@ -535,6 +543,76 @@ small {
   justify-content: space-between;
   gap: 14px;
   flex-wrap: wrap;
+}
+
+.billing-advanced-disclosure {
+  transition: border-color 0.16s, box-shadow 0.16s;
+}
+
+.billing-advanced-disclosure[open] {
+  border-color: #c8d6f0;
+}
+
+.billing-advanced-summary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.billing-advanced-summary::marker {
+  content: "";
+}
+
+.billing-advanced-summary::-webkit-details-marker {
+  display: none;
+}
+
+.billing-disclosure-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.billing-disclosure-copy strong {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.billing-disclosure-copy small {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.billing-advanced-summary > .subtle-tag {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.billing-advanced-summary::after {
+  flex: 0 0 auto;
+  content: '⌄';
+  color: var(--accent);
+  font-size: 20px;
+  line-height: 1;
+  transition: transform 0.15s;
+}
+
+.billing-advanced-disclosure:not([open]) .billing-advanced-summary::after {
+  transform: rotate(-90deg);
+}
+
+.billing-advanced-body {
+  margin-top: 22px;
+  padding-top: 22px;
+  border-top: 1px solid var(--line);
 }
 
 @media (max-width: 800px) {

@@ -4,16 +4,27 @@ import { removeGroupRequest } from '../utils/subscriptionGroups.js';
 import { copyDraft, sameDraft, mergeDraft, draftConflicts, mergeGroupDraft, mergePrivateDraft } from '../utils/drafts.js';
 
 export const consoleKey = Symbol('qq-bot-console');
-export const pageNames = { overview: '运行概览', connection: 'QQ 连接', model: '模型与回复', tavern: '酒馆角色', live: '实时任务', whitelist: '白名单', plugins: '插件', chats: '聊天记录', logs: '运行日志', security: '账号安全' };
+export const pageNames = { overview: '运行概览', connection: 'QQ 连接', model: '模型与回复', tavern: '酒馆角色', live: '实时任务', whitelist: '白名单', plugins: '插件', chats: '聊天记录', logs: '运行日志', security: '账号安全', accounts: '账户管理', operation: '机器人启停', 'my-account': '我的账号' };
 export const logLabels = { info: '信息', success: '成功', warn: '提醒', error: '错误' };
 export const timeText = value => new Date(value).toLocaleTimeString('zh-CN', { hour12: false });
 
-const connectionFields = ['onebotUrl', 'onebotToken', 'botId', 'napcatUrl', 'napcatToken'];
-const modelFields = ['apiProvider', 'openaiUrl', 'openaiKey', 'openaiModel', 'openaiVisionModel', 'openaiReasoningEffort', 'openaiMaxTokens', 'openaiMaxTokensUnlimited', 'deepseekUrl', 'deepseekKey', 'model', 'thinkingEnabled', 'reasoningEffort', 'webSearchEnabled', 'imageRecognitionEnabled', 'visionModel', 'documentGenerationEnabled', 'memoryEnabled', 'contextTurns', 'cooldownSeconds', 'maxTokens', 'maxTokensUnlimited', 'timeoutSeconds', 'timeoutUnlimited', 'maxPromptLength', 'maxReplyLength'];
-const linkFields = ['linkParsingEnabled', 'linkTwitterProxyUrl', 'linkMaxVideoMB', 'linkMaxDuration', 'linkTimeoutSeconds', 'linkCooldownSeconds'];
+const connectionFields = ['onebotUrl', 'onebotToken', 'napcatUrl', 'napcatToken'];
+const modelFields = ['apiProvider', 'openaiUrl', 'openaiKey', 'openaiModel', 'openaiVisionModel', 'openaiReasoningEffort', 'openaiMaxTokens', 'openaiMaxTokensUnlimited', 'deepseekUrl', 'deepseekKey', 'model', 'thinkingEnabled', 'reasoningEffort', 'webSearchEnabled', 'platformLookupEnabled', 'browserUseEnabled', 'browserUseScope', 'browserUseMaxSteps', 'reverseImageSearchEnabled', 'serpApiKey', 'imageRecognitionEnabled', 'visionModel', 'documentGenerationEnabled', 'memoryEnabled', 'contextTurns', 'cooldownSeconds', 'maxTokens', 'maxTokensUnlimited', 'timeoutSeconds', 'timeoutUnlimited', 'maxPromptLength', 'maxReplyLength'];
+const linkFields = ['linkParsingEnabled', 'linkTwitterProxyUrl', 'linkDouyinProxyUrl', 'linkMaxVideoMB', 'linkMaxDuration', 'linkTimeoutSeconds', 'linkCooldownSeconds'];
 const emailFields = ['emailAlertsEnabled', 'smtpHost', 'smtpPort', 'smtpSecure', 'smtpUser', 'smtpPassword', 'emailAlertRecipient'];
-const numericFields = new Set(['personaRoastLevel', 'personaExplicitRoastLevel', 'personaRoastFrequency', 'cooldownSeconds', 'maxTokens', 'openaiMaxTokens', 'timeoutSeconds', 'maxPromptLength', 'maxReplyLength', 'contextTurns', 'linkMaxVideoMB', 'linkMaxDuration', 'linkTimeoutSeconds', 'linkCooldownSeconds', 'smtpPort']);
-const booleanFields = new Set(['thinkingEnabled', 'webSearchEnabled', 'memoryEnabled', 'imageRecognitionEnabled', 'documentGenerationEnabled', 'linkParsingEnabled', 'animePersonaEnabled', 'aemeathImpishEnabled', 'proactiveChatEnabled', 'groupFollowupEnabled', 'maxTokensUnlimited', 'openaiMaxTokensUnlimited', 'timeoutUnlimited', 'emailAlertsEnabled', 'smtpSecure']);
+const automationFields = ['longTermMemoryEnabled', 'knowledgeBaseEnabled', 'remindersEnabled', 'customCommandsEnabled', 'webSummaryEnabled', 'forwardReadingEnabled', 'fileReadingEnabled', 'welcomeEnabled', 'welcomeTemplate', 'pokeEnabled', 'requestNotifyAdminEnabled', 'requestAutoApproveKeyword', 'adminAlertQq', 'voiceTranscriptionEnabled', 'asrUrl', 'asrApiKey', 'asrModel', 'groupContextWindowEnabled', 'groupContextWindowSize'];
+const adminAutomationFields = ['longTermMemoryEnabled', 'knowledgeBaseEnabled', 'remindersEnabled', 'customCommandsEnabled', 'webSummaryEnabled', 'forwardReadingEnabled', 'fileReadingEnabled', 'welcomeEnabled', 'welcomeTemplate', 'pokeEnabled', 'groupContextWindowEnabled', 'groupContextWindowSize'];
+const ROLE_LEVEL = { viewer: 1, operator: 2, maintainer: 3, admin: 4, owner: 5 };
+const ROLE_PAGES = {
+  owner: new Set(['overview', 'connection', 'model', 'tavern', 'live', 'whitelist', 'plugins', 'chats', 'logs', 'accounts', 'security']),
+  admin: new Set(['overview', 'operation', 'tavern', 'live', 'whitelist', 'plugins', 'logs', 'my-account']),
+  maintainer: new Set(['overview', 'operation', 'connection', 'live', 'logs', 'my-account']),
+  operator: new Set(['overview', 'operation', 'live', 'my-account']),
+  viewer: new Set(['overview', 'my-account'])
+};
+const ADMIN_PLUGINS = new Set(['music', 'scheduled-chat', 'subscriptions', 'game-calendar', 'fun', 'worlds', 'custom-commands', 'knowledge-memory', 'automation-events']);
+const numericFields = new Set(['personaRoastLevel', 'personaExplicitRoastLevel', 'personaRoastFrequency', 'cooldownSeconds', 'maxTokens', 'openaiMaxTokens', 'timeoutSeconds', 'maxPromptLength', 'maxReplyLength', 'contextTurns', 'linkMaxVideoMB', 'linkMaxDuration', 'linkTimeoutSeconds', 'linkCooldownSeconds', 'smtpPort', 'groupContextWindowSize', 'browserUseMaxSteps']);
+const booleanFields = new Set(['thinkingEnabled', 'webSearchEnabled', 'platformLookupEnabled', 'browserUseEnabled', 'reverseImageSearchEnabled', 'memoryEnabled', 'imageRecognitionEnabled', 'documentGenerationEnabled', 'linkParsingEnabled', 'animePersonaEnabled', 'aemeathImpishEnabled', 'proactiveChatEnabled', 'groupFollowupEnabled', 'maxTokensUnlimited', 'openaiMaxTokensUnlimited', 'timeoutUnlimited', 'emailAlertsEnabled', 'smtpSecure', 'longTermMemoryEnabled', 'knowledgeBaseEnabled', 'remindersEnabled', 'customCommandsEnabled', 'webSummaryEnabled', 'forwardReadingEnabled', 'fileReadingEnabled', 'welcomeEnabled', 'pokeEnabled', 'requestNotifyAdminEnabled', 'voiceTranscriptionEnabled', 'groupContextWindowEnabled']);
 const newSubscription = () => ({ name: '', type: 'github', source: '', groups: [], enabled: true, include: '', exclude: '', crossPlatformMatch: true });
 export const defaultChatTimes = Object.freeze(['12:00', '15:00', '18:00']);
 // 保留插件的逐群开关；未保存的白名单草稿不作为定时聊天的目标。
@@ -21,18 +32,21 @@ export function normalizeGroupRule(value) {
   if (typeof value === 'string') return /^\d{5,20}$/.test(value) ? { id: value, ds: true, video: true, scheduledChat: true } : null;
   const id = String(value?.id ?? '').trim();
   if (!/^\d{5,20}$/.test(id)) return null;
-  return { id, ds: value.ds !== false, video: value.video !== false, scheduledChat: value.scheduledChat !== false };
+  return { id, ds: value.ds !== false, video: value.video !== false, scheduledChat: value.scheduledChat !== false, ...(value?.welcome === false ? { welcome: false } : {}) };
 }
 export function configPatch(draft, fields) {
-  return Object.fromEntries(fields.filter(key => !['onebotToken', 'deepseekKey', 'openaiKey', 'napcatToken', 'smtpPassword'].includes(key) || draft[key]?.trim())
+  return Object.fromEntries(fields.filter(key => !['onebotToken', 'deepseekKey', 'openaiKey', 'napcatToken', 'smtpPassword', 'asrApiKey', 'serpApiKey'].includes(key) || draft[key]?.trim())
     .map(key => [key, booleanFields.has(key) ? draft[key] : numericFields.has(key) ? Number(draft[key]) : String(draft[key] ?? '').trim()]));
 }
 
 export function useConsole() {
   const state = reactive({
-    ready: false, authenticated: false, adminSetupRequired: false, adminUsername: '', totpEnabled: false, adminSetup: { username: '', password: '', confirmPassword: '' }, adminSetupError: '', page: 'overview', config: {}, status: {}, setupKey: '', setupProvider: 'deepseek', setupError: '',
+    ready: false, authenticated: false, adminSetupRequired: false, adminUsername: '', role: '', totpEnabled: false, workspaceStatus: null, workspaceError: '', adminSetup: { username: '', password: '', confirmPassword: '', setupCode: '' }, adminSetupError: '', page: 'overview', config: {}, status: {}, setupKey: '', setupProvider: 'deepseek', setupError: '',
     connection: {}, model: {}, privateUsers: [], privateDraft: '', groupRules: [], groupDraft: { id: '', ds: true, video: true }, loginUsername: '', loginPassword: '', loginRemember: true, loginRequiresTotp: false, loginTotpCode: '', loginError: '',
+    smsLoginAvailable: false, loginMode: 'password', smsLogin: { phone: '', code: '', challenge: '', totpCode: '', cooldownUntil: 0, countdown: 0 },
+    phoneSecurity: { available: false, maskedPhone: '', phone: '', currentPassword: '', code: '', totpCode: '', removePassword: '', removeTotpCode: '', cooldownUntil: 0, countdown: 0, error: '', notice: '' },
     password: { currentPassword: '', newPassword: '', confirmPassword: '' },
+    passwordError: '',
     totpSetup: { qrDataUrl: '', secret: '', otpauthUrl: '', currentPassword: '', code: '', recoveryCodes: [] },
     totpDisable: { currentPassword: '', code: '' },
     backupExport: { currentPassword: '', backupPassword: '' },
@@ -40,7 +54,9 @@ export function useConsole() {
     chatPrune: { mode: 'days', days: '30', groupId: '', userId: '' },
     busy: {}, toast: null, refreshMessage: '实时更新', filter: 'all', webhookToken: '',
     onebotResult: '', onebotError: false, deepseekResult: '', deepseekError: false,
-    napcat: null, qrcode: null, qrError: '', totpCode: '',
+    napcat: null, qrcode: null, qrError: '', totpCode: '', napcatQuickAccounts: [], napcatQuickError: '',
+    qqLoginMode: 'qrcode', qqSmsLoginAvailable: false,
+    qqSms: { uin: '', password: '', code: '', ticket: '', status: null, error: '', loading: false },
     models: [], modelsError: '', modelsLoaded: false, modelsSource: '',
     pluginDetail: '', modelTab: 'library', whitelistTab: 'groups', liveTasks: null, liveSelectedId: '', liveError: '', scheduledChatTimes: null, linkSettings: {}, linkStatus: null, linkStatusError: '', health: null, healthError: '', healthEmail: {}, healthEmailResult: '', healthEmailError: false,
     checkin: null, checkinSettings: null, checkinConflict: false, checkinError: '', checkinView: 'settings',
@@ -48,18 +64,26 @@ export function useConsole() {
     gameCalendar: null, gameCalendarSettings: null, gameCalendarError: '',
     fun: null, funSettings: null, funError: '', funQuotes: [], funQuotesLoading: false,
     healthPlanner: null, healthPlannerSettings: null, healthPlannerError: '',
+    worldsCommentary: null, worldsCommentarySettings: null, worldsCommentaryError: '',
+    automation: {},
+    customCommands: { rules: [], loading: false, error: '' },
+    kbMemory: { scopeId: '', query: '', items: [], total: 0, loading: false, error: '', memoryScopeType: '', memoryScopeId: '', memoryQuery: '', memoryItems: [], memoryTotal: 0, memoryLoading: false, reminderGroupId: '', reminderItems: [], reminderLoading: false },
+    autoBackup: { settings: { enabled: false, intervalHours: 24, keepCount: 7, passphrase: '', passphraseConfigured: false, lastBackupAt: 0, lastBackupFile: '', lastError: '' }, backups: [], loaded: false, error: '' },
+    backupRestore: { fileName: '', backupBase64: '', selectedFileLabel: '', backupPassword: '', inspecting: false, inspectResult: null, error: '' },
+    chatMessageSearch: { mode: 'sessions', query: '', scope: '', status: '', items: [], total: 0, loading: false, error: '' },
     linkCookiePlatform: 'bilibili', linkCookieContent: '', linkCookieError: '',
     bilibili: null, bilibiliQr: null, bilibiliError: '',
     douyin: null, douyinQr: null, douyinError: '',
     douyinVerification: null, douyinVerificationError: '', douyinVerificationNotice: '',
+    douyinChallenge: null, douyinChallengeView: null, douyinChallengeError: '', douyinChallengeNotice: '',
     logDetailId: '', logDetail: null, logDetailLoading: false, logDetailError: '',
     conversations: [], conversationsTotal: 0, conversationsHasMore: false, conversationListLoading: false,
     chatSearch: '', chatActiveSearch: '', chatListError: '', conversationId: '', conversation: null, chatLoading: false, chatError: '', confirmation: null
   });
-  let pollTimer, liveTimer, toastTimer, refreshing = false, generation = 0, disposed = false, napcatLoading = false, napcatGeneration = 0, confirmationResolve = null;
-  let liveRevision = 0, liveRequestId = 0, liveInFlight = false, configRevision = 0, configWrites = 0, subscriptionEditRevision = 0, previewRevision = 0, healthGeneration = 0, healthLastLoad = 0;
-  let detailGeneration = 0;
-  const settingsRevision = { checkin: 0, subscriptions: 0, 'game-calendar': 0, fun: 0, 'health-planner': 0 }, settingsWrites = { checkin: 0, subscriptions: 0, 'game-calendar': 0, fun: 0, 'health-planner': 0 };
+  let pollTimer, liveTimer, toastTimer, smsTimer, refreshing = false, generation = 0, disposed = false, napcatLoading = false, napcatGeneration = 0, confirmationResolve = null;
+  let liveRevision = 0, liveRequestId = 0, liveInFlight = false, configRevision = 0, configWrites = 0, subscriptionEditRevision = 0, previewRevision = 0, previewController = null, healthGeneration = 0, healthLastLoad = 0;
+  let detailGeneration = 0, workspaceRevision = 0, workspaceWrites = 0;
+  const settingsRevision = { checkin: 0, subscriptions: 0, 'game-calendar': 0, fun: 0, 'health-planner': 0, worlds: 0 }, settingsWrites = { checkin: 0, subscriptions: 0, 'game-calendar': 0, fun: 0, 'health-planner': 0, worlds: 0 };
   let chatListGeneration = 0, chatGeneration = 0;
 
   function notify(message, error = false) {
@@ -78,10 +102,12 @@ export function useConsole() {
   function showLogin() {
     resolveConfirmation(false);
     generation++; clearTimeout(pollTimer); clearTimeout(liveTimer); liveRevision++; liveRequestId++; liveInFlight = false; state.busy.live = false;
-    state.authenticated = false; state.adminUsername = ''; state.config = {}; state.status = {};
-    state.adminSetup = { username: '', password: '', confirmPassword: '' }; state.adminSetupError = '';
+    state.authenticated = false; state.adminUsername = ''; state.role = ''; state.workspaceStatus = null; state.workspaceError = ''; workspaceRevision++; workspaceWrites = 0; state.config = {}; state.status = {};
+    state.adminSetup = { username: '', password: '', confirmPassword: '', setupCode: '' }; state.adminSetupError = '';
     state.connection = {}; state.model = {}; state.privateUsers = []; state.privateDraft = ''; state.groupRules = []; state.groupDraft = { id: '', ds: true, video: true }; state.webhookToken = '';
     state.loginUsername = ''; state.loginPassword = ''; state.loginRemember = true; state.loginRequiresTotp = false; state.loginTotpCode = ''; state.loginError = ''; state.onebotResult = ''; state.deepseekResult = '';
+    state.loginMode = 'password'; state.smsLogin = { phone: '', code: '', challenge: '', totpCode: '', cooldownUntil: 0, countdown: 0 };
+    state.phoneSecurity = { available: false, maskedPhone: '', phone: '', currentPassword: '', code: '', totpCode: '', removePassword: '', removeTotpCode: '', cooldownUntil: 0, countdown: 0, error: '', notice: '' };
     state.totpEnabled = false;
     state.totpSetup = { qrDataUrl: '', secret: '', otpauthUrl: '', currentPassword: '', code: '', recoveryCodes: [] };
     state.totpDisable = { currentPassword: '', code: '' };
@@ -90,7 +116,10 @@ export function useConsole() {
     state.chatPrune = { mode: 'days', days: '30', groupId: '', userId: '' };
     state.setupKey = ''; state.setupProvider = 'deepseek'; state.setupError = '';
     state.password = { currentPassword: '', newPassword: '', confirmPassword: '' };
-    state.napcat = null; state.qrcode = null; state.qrError = ''; state.totpCode = ''; napcatGeneration++;
+    state.passwordError = '';
+    state.napcat = null; state.qrcode = null; state.qrError = ''; state.totpCode = ''; state.napcatQuickAccounts = []; state.napcatQuickError = ''; napcatGeneration++;
+    state.qqLoginMode = 'qrcode'; state.qqSmsLoginAvailable = false;
+    state.qqSms = { uin: '', password: '', code: '', ticket: '', status: null, error: '', loading: false };
     state.models = []; state.modelsError = ''; state.modelsLoaded = false; state.modelsSource = '';
     state.pluginDetail = ''; state.modelTab = 'library'; state.scheduledChatTimes = null; state.linkSettings = {}; state.linkStatus = null; state.linkStatusError = ''; state.health = null; state.healthError = ''; state.healthEmail = {}; state.healthEmailResult = ''; healthGeneration++;
     state.whitelistTab = 'groups'; state.liveTasks = null; state.liveSelectedId = ''; state.liveError = '';
@@ -99,10 +128,18 @@ export function useConsole() {
     state.gameCalendar = null; state.gameCalendarSettings = null; state.gameCalendarError = '';
     state.fun = null; state.funSettings = null; state.funError = ''; state.funQuotes = []; state.funQuotesLoading = false;
     state.healthPlanner = null; state.healthPlannerSettings = null; state.healthPlannerError = '';
+    state.worldsCommentary = null; state.worldsCommentarySettings = null; state.worldsCommentaryError = '';
+    state.automation = {};
+    state.customCommands = { rules: [], loading: false, error: '' };
+    state.kbMemory = { scopeId: '', query: '', items: [], total: 0, loading: false, error: '', memoryScopeType: '', memoryScopeId: '', memoryQuery: '', memoryItems: [], memoryTotal: 0, memoryLoading: false, reminderGroupId: '', reminderItems: [], reminderLoading: false };
+    state.autoBackup = { settings: { enabled: false, intervalHours: 24, keepCount: 7, passphrase: '', passphraseConfigured: false, lastBackupAt: 0, lastBackupFile: '', lastError: '' }, backups: [], loaded: false, error: '' };
+    state.backupRestore = { fileName: '', backupBase64: '', selectedFileLabel: '', backupPassword: '', inspecting: false, inspectResult: null, error: '' };
+    state.chatMessageSearch = { mode: 'sessions', query: '', scope: '', status: '', items: [], total: 0, loading: false, error: '' };
     state.linkCookieContent = ''; state.linkCookieError = ''; state.linkCookiePlatform = 'bilibili';
     state.bilibili = null; state.bilibiliQr = null; state.bilibiliError = '';
     state.douyin = null; state.douyinQr = null; state.douyinError = '';
     state.douyinVerification = null; state.douyinVerificationError = ''; state.douyinVerificationNotice = '';
+    state.douyinChallenge = null; state.douyinChallengeView = null; state.douyinChallengeError = ''; state.douyinChallengeNotice = '';
     closeLogDetail();
     chatListGeneration++; chatGeneration++;
     state.conversations = []; state.conversationsTotal = 0; state.conversationsHasMore = false;
@@ -110,36 +147,57 @@ export function useConsole() {
     state.chatSearch = ''; state.chatActiveSearch = ''; state.chatListError = ''; state.chatError = '';
   }
   async function api(path, options = {}) {
-    const settingsScope = ['checkin', 'subscriptions', 'game-calendar'].find(scope => path === scope || path.startsWith(scope + '/'));
-    const writesSettings = settingsScope && ['PUT', 'POST'].includes(options.method) && !path.endsWith('/preview');
+    const requestGeneration = generation;
+    const rawScope = ['checkin', 'subscriptions', 'game-calendar', 'fun', 'health-planner', 'worlds-commentary'].find(scope => path === scope || path.startsWith(scope + '/'));
+    const settingsScope = rawScope === 'worlds-commentary' ? 'worlds' : rawScope;
+    const writesSettings = settingsScope && ['PUT', 'POST', 'DELETE'].includes(options.method)
+      && !path.endsWith('/preview') && !path.endsWith('/probe') && !path.endsWith('/check');
     if (writesSettings) { settingsRevision[settingsScope]++; settingsWrites[settingsScope]++; }
-    const writesConfig = (path === 'config' || path.startsWith('scheduled-chat/groups/')) && options.method === 'PUT';
+    const writesConfig = (path === 'config' || path === 'workspace/config' || path.startsWith('scheduled-chat/groups/')) && options.method === 'PUT';
     if (writesConfig) { configRevision++; configWrites++; }
+    const { signal: externalSignal, ...fetchOptions } = options;
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort();
+      else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     const timeout = path.endsWith('/check') && path.startsWith('subscriptions/') ? 300000
-      : path === 'napcat/qrcode' || path === 'napcat/logout' ? 150000
-        : path.endsWith('/preview') || path.endsWith('/probe') || path.endsWith('/sync') || path === 'test-deepseek' ? 120000 : path.startsWith('links/') ? 90000 : 30000;
+      : path === 'napcat/qrcode' || path === 'napcat/logout' || path === 'napcat/restart' ? 150000
+        : path.endsWith('/preview') || path.endsWith('/probe') || path.endsWith('/sync') || path === 'test-deepseek' ? 120000
+          : path.startsWith('links/') || path === 'worlds-commentary/start' || path === 'operations/report' || path === 'tavern/characters/upload' || path === 'music/tracks' ? 90000 : 30000;
+    let timedOut = false;
     let timer;
     const expired = new Promise((_, reject) => { timer = setTimeout(() => {
-      controller.abort(); reject(new Error('请求超时，请刷新状态确认是否已生效后再重试'));
+      timedOut = true; controller.abort(); reject(new Error('请求超时，请刷新状态确认是否已生效后再重试'));
     }, timeout); });
     try {
       return await Promise.race([(async () => {
         let response;
         try {
-          response = await fetch(`/api/${path}`, { ...options, signal: controller.signal,
-            headers: { 'Content-Type': 'application/json', 'X-Admin-Request': '1', ...options.headers } });
-        } catch { throw new Error(controller.signal.aborted ? '请求超时，请刷新状态确认是否已生效后再重试' : '无法连接后台服务，请检查服务是否运行'); }
+          response = await fetch(`/api/${path}`, { ...fetchOptions, signal: controller.signal,
+            headers: { 'Content-Type': 'application/json', 'X-Admin-Request': '1', ...fetchOptions.headers } });
+        } catch {
+          if (externalSignal?.aborted) throw Object.assign(new Error('请求已取消'), { aborted: true });
+          throw new Error(timedOut || controller.signal.aborted ? '请求超时，请刷新状态确认是否已生效后再重试' : '无法连接后台服务，请检查服务是否运行');
+        }
         let data;
-        try { data = await response.json(); } catch { throw new Error('后台返回格式异常，请确认从服务地址访问页面'); }
+        try { data = await response.json(); } catch {
+          throw new Error(!response.ok
+            ? `后台网关或服务响应异常（HTTP ${response.status}），请稍后重试或检查服务日志`
+            : '后台返回格式异常，请确认从服务地址访问页面');
+        }
         if (!response.ok) {
-          if (response.status === 401 && path !== 'login') showLogin();
-          throw new Error(data.error || '操作失败');
+          if (response.status === 401 && requestGeneration === generation && !path.startsWith('login')) showLogin();
+          const error = new Error(data.error || '操作失败');
+          if (response.status === 429) error.retryAfterSeconds = Number(data.retryAfterSeconds || response.headers.get('Retry-After')) || 0;
+          throw error;
         }
         return data;
       })(), expired]);
     } finally {
       clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
       if (writesConfig) { configWrites--; configRevision++; }
       if (writesSettings) { settingsWrites[settingsScope]--; settingsRevision[settingsScope]++; }
     }
@@ -156,11 +214,18 @@ export function useConsole() {
     state.groupRules = mergeGroupDraft(state.groupRules, (baseline.allowedGroups || []).map(normalizeGroupRule).filter(Boolean),
       (config.allowedGroups || []).map(normalizeGroupRule).filter(Boolean));
     state.privateUsers = mergePrivateDraft(state.privateUsers, baseline.allowedPrivateUsers || [], config.allowedPrivateUsers || []);
+    state.automation = mergeDraft(state.automation, Object.fromEntries(automationFields.map(key => [key, baseline[key] ?? ''])),
+      Object.fromEntries(automationFields.map(key => [key, config[key] ?? ''])));
     const prevRetention = String(baseline.conversationRetentionDays ?? 0), nextRetention = String(config.conversationRetentionDays ?? 0);
     if (String(state.retentionDays ?? '') === prevRetention) state.retentionDays = nextRetention;
     syncScheduledTimes(config); state.config = config;
+    state.qqSmsLoginAvailable = Boolean(config.qqSmsLoginAvailable);
+    if (!state.qqSmsLoginAvailable && state.qqLoginMode === 'sms') {
+      state.qqLoginMode = 'qrcode';
+      state.qqSms.password = ''; state.qqSms.code = ''; state.qqSms.ticket = ''; state.qqSms.status = null;
+    }
   }
-  const post = (path, data = {}) => api(path, { method: 'POST', body: JSON.stringify(data) });
+  const post = (path, data = {}, options = {}) => api(path, { method: 'POST', body: JSON.stringify(data), ...options });
   const bindApiKey = () => run('apiKey', async () => {
     state.setupError = '';
     const key = state.setupKey.trim(), version = generation;
@@ -343,10 +408,18 @@ export function useConsole() {
     try { await action(); } catch (error) { notify(error.message, true); }
     finally { state.busy[key] = false; }
   }
+  const isOwnerOrLegacy = () => !state.role || state.role === 'owner';
+  const hasMinRole = required => !state.role || (ROLE_LEVEL[state.role] || 0) >= (ROLE_LEVEL[required] || 99);
+  const configPath = () => isOwnerOrLegacy() ? 'config' : 'workspace/config';
   function navigate(page, { replace = false } = {}) {
-    if (page !== 'live') { clearTimeout(liveTimer); liveRevision++; liveRequestId++; liveInFlight = false; state.busy.live = false; }
+    if (state.role === 'owner' && ['my-account', 'operation'].includes(page)) page = page === 'my-account' ? 'security' : 'overview';
+    if (page !== 'security') clearPhoneSecrets();
+    if (!['security', 'my-account'].includes(page)) {
+      state.password = { currentPassword: '', newPassword: '', confirmPassword: '' };
+      state.passwordError = '';
+    }
     if (['groups', 'private', 'whitelist/groups', 'whitelist/private', 'whitelist'].includes(page)) {
-      if (page !== 'whitelist') state.whitelistTab = page === 'private' || page === 'whitelist/private' ? 'private' : 'groups';
+      if (page !== 'whitelist') state.whitelistTab = isOwnerOrLegacy() && (page === 'private' || page === 'whitelist/private') ? 'private' : 'groups';
       page = 'whitelist';
     }
     if (page.startsWith('model/')) {
@@ -363,27 +436,52 @@ export function useConsole() {
     const gameCalendar = page === 'plugins/game-calendar';
     const fun = page === 'plugins/fun';
     const healthPlanner = page === 'plugins/health-planner';
-    if (state.pluginDetail === 'subscriptions' && !subscriptions) closeSubscriptionPreview();
-    if (links || checkin || subscriptions || scheduledChat || music || gameCalendar || fun || healthPlanner) page = 'plugins';
-    state.pluginDetail = links ? 'links' : checkin ? 'checkin' : subscriptions ? 'subscriptions' : scheduledChat ? 'scheduled-chat' : music ? 'music' : gameCalendar ? 'game-calendar' : fun ? 'fun' : healthPlanner ? 'health-planner' : '';
-    state.checkinView = records ? 'records' : 'settings';
+    const worlds = page === 'plugins/worlds';
+    const customCommandsPage = page === 'plugins/custom-commands';
+    const knowledgeMemoryPage = page === 'plugins/knowledge-memory';
+    const automationEventsPage = page === 'plugins/automation-events';
+    let nextDetail = links ? 'links' : checkin ? 'checkin' : subscriptions ? 'subscriptions' : scheduledChat ? 'scheduled-chat' : music ? 'music' : gameCalendar ? 'game-calendar' : fun ? 'fun' : healthPlanner ? 'health-planner' : worlds ? 'worlds' : customCommandsPage ? 'custom-commands' : knowledgeMemoryPage ? 'knowledge-memory' : automationEventsPage ? 'automation-events' : '';
+    if (nextDetail) page = 'plugins';
+    if (state.role && state.role !== 'owner') {
+      const allowedPages = ROLE_PAGES[state.role];
+      if (!allowedPages || !allowedPages.has(page)) { page = 'overview'; nextDetail = ''; }
+      if (page === 'plugins' && nextDetail && !ADMIN_PLUGINS.has(nextDetail)) nextDetail = '';
+      if (page === 'whitelist') state.whitelistTab = 'groups';
+    }
+    if (page !== 'live') { clearTimeout(liveTimer); liveRevision++; liveRequestId++; liveInFlight = false; state.busy.live = false; }
+    if (state.pluginDetail === 'subscriptions' && nextDetail !== 'subscriptions') closeSubscriptionPreview();
+    state.pluginDetail = nextDetail;
+    state.checkinView = nextDetail === 'checkin' && records ? 'records' : 'settings';
     state.page = Object.hasOwn(pageNames, page) ? page : 'overview';
-    const hash = `#${state.page}${state.page === 'whitelist' ? '/' + state.whitelistTab : ''}${state.pluginDetail ? `/${state.pluginDetail}` : ''}${records ? '/records' : ''}`;
+    const hash = `#${state.page}${state.page === 'whitelist' ? '/' + state.whitelistTab : ''}${state.pluginDetail ? `/${state.pluginDetail}` : ''}${state.checkinView === 'records' ? '/records' : ''}`;
     if (location.hash !== hash) {
       const method = replace || typeof history.pushState !== 'function' ? 'replaceState' : 'pushState';
       history[method](null, '', hash);
       if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') void nextTick(() => window.scrollTo({ top: 0, behavior: 'instant' }));
     }
-    if (state.page === 'chats' && state.authenticated) { void loadConversations(); void loadConversation(); }
-    if (state.page === 'live' && state.authenticated) void loadLiveTasks();
-    if (state.page === 'plugins' && state.authenticated) {
-      if (links || !state.pluginDetail) void loadLinkStatus();
-      void loadCheckin();
+    if (state.page === 'chats' && state.authenticated && isOwnerOrLegacy()) { void loadConversations(); void loadConversation(); }
+    if (state.page === 'live' && state.authenticated && hasMinRole('operator')) void loadLiveTasks();
+    if (state.page === 'plugins' && state.authenticated && hasMinRole('admin')) {
+      if (isOwnerOrLegacy()) {
+        if (state.pluginDetail === 'links' || !state.pluginDetail) void loadLinkStatus();
+        void loadCheckin();
+        void loadHealthPlanner();
+      }
       void loadSubscriptions();
       void loadGameCalendar();
       void loadFun();
-      void loadHealthPlanner();
+      void loadWorldsCommentary();
     }
+    if (state.page === 'plugins' && state.authenticated && hasMinRole('admin')) {
+      if (state.pluginDetail === 'custom-commands' || !state.pluginDetail) void loadCustomCommands();
+      if (state.pluginDetail === 'knowledge-memory') {
+        void loadKnowledge();
+        if (isOwnerOrLegacy()) void loadMemories();
+        void loadReminders();
+      }
+    }
+    if (state.page === 'security' && state.authenticated && state.role === 'owner') { void loadAutoBackup(); void loadPhone(); }
+    if (state.authenticated && state.role && state.role !== 'owner' && ['overview', 'operation'].includes(state.page)) void loadWorkspaceStatus();
   }
   function syncHash() { navigate(location.hash.slice(1), { replace: true }); }
   async function loadLiveTasks(trigger = false) {
@@ -456,12 +554,35 @@ export function useConsole() {
     if (refreshing || !state.authenticated) return;
     clearTimeout(pollTimer); refreshing = true;
     const version = generation, revision = configRevision;
+    if (state.role && state.role !== 'owner') {
+      try {
+        await loadWorkspaceStatus();
+        if (version !== generation || disposed) return;
+        if (hasMinRole('maintainer')) {
+          const [config, status] = await Promise.all([api('workspace/config'), api('status')]);
+          if (version !== generation || disposed) return;
+          if (revision === configRevision && !configWrites) applyConfig(config);
+          state.status = status;
+          void loadLogDetail();
+          if (state.role === 'maintainer') void loadNapcat();
+        }
+        if (state.role === 'admin' && state.page === 'plugins') {
+          if (!state.busy.subscriptionSettings && !state.busy.subscriptionEdit && !state.busy.subscriptionAction) void loadSubscriptions();
+          if (state.pluginDetail === 'game-calendar' && !state.busy.gameCalendarSettings && !state.busy.gameCalendarEdit && !state.busy.gameCalendarSync) void loadGameCalendar();
+          if (state.pluginDetail === 'fun' && !state.busy.funSettings && !state.busy.funQuoteDelete) void loadFun();
+          if (state.pluginDetail === 'worlds' && !state.busy.worldsSettings && !state.busy.worldsSession) void loadWorldsCommentary();
+        }
+      } catch (error) { if (version === generation) state.refreshMessage = error.message; }
+      finally { refreshing = false; schedule(); }
+      return;
+    }
     try {
       const [config, status] = await Promise.all([api('config'), api('status')]);
       if (version !== generation || disposed) return;
       if (revision === configRevision && !configWrites) applyConfig(config);
       state.status = status; state.refreshMessage = '实时更新';
       void loadLogDetail(); void loadNapcat();
+      if (state.qqLoginMode === 'sms' && state.qqSmsLoginAvailable) void loadQQSmsStatus();
       if (state.page === 'overview' && Date.now() - healthLastLoad > 30000) void loadHealth();
       if (state.page === 'chats') { void loadConversations(); void loadConversation(); }
       if (state.page === 'plugins' && !state.busy.subscriptionSettings && !state.busy.subscriptionEdit && !state.busy.subscriptionAction) void loadSubscriptions();
@@ -469,15 +590,57 @@ export function useConsole() {
       if (state.page === 'plugins' && state.pluginDetail === 'game-calendar' && !state.busy.gameCalendarSettings && !state.busy.gameCalendarEdit && !state.busy.gameCalendarSync) void loadGameCalendar();
       if (state.page === 'plugins' && state.pluginDetail === 'fun' && !state.busy.funSettings && !state.busy.funQuoteDelete) void loadFun();
       if (state.page === 'plugins' && state.pluginDetail === 'health-planner' && !state.busy.healthPlannerSettings) void loadHealthPlanner();
+      if (state.page === 'plugins' && state.pluginDetail === 'worlds' && !state.busy.worldsSettings && !state.busy.worldsSession) void loadWorldsCommentary();
       // Keep form drafts independent from polling, so unsaved edits are never overwritten.
     } catch (error) { if (version === generation) state.refreshMessage = error.message; }
     finally { refreshing = false; schedule(); }
   }
+  async function loadWorkspaceStatus() {
+    if (!state.authenticated || state.role === 'owner') return;
+    const version = generation, revision = workspaceRevision;
+    try { const data = await api('workspace/status'); if (version === generation && revision === workspaceRevision && !workspaceWrites && !disposed) { state.workspaceStatus = data; state.workspaceError = ''; state.refreshMessage = '实时更新'; } }
+    catch (error) { if (version === generation && revision === workspaceRevision && !disposed) { state.workspaceError = error.message; state.refreshMessage = error.message; } }
+  }
+  const setWorkspaceEnabled = enabled => run('workspaceToggle', async () => {
+    if (!['operator', 'maintainer', 'admin'].includes(state.role) || !state.authenticated) return;
+    if (!await askConfirmation({
+      title: enabled ? '启用机器人？' : '暂停机器人？',
+      description: enabled ? '机器人将恢复已配置的回复、链接处理与定时任务。' : '机器人将暂停回复、链接处理与定时任务；QQ 登录保持不变。',
+      confirmText: enabled ? '启用机器人' : '暂停机器人', tone: enabled ? 'default' : 'danger'
+    })) return;
+    if (!state.authenticated || !['operator', 'maintainer', 'admin'].includes(state.role) || state.page !== 'operation') return;
+    const version = generation; workspaceRevision++; workspaceWrites++;
+    try {
+      const data = await api('workspace/status', { method: 'PUT', body: JSON.stringify({ enabled }) });
+      if (version === generation && !disposed) { state.workspaceStatus = data; state.workspaceError = ''; notify(enabled ? '机器人已启用' : '机器人已暂停'); }
+    } finally { workspaceWrites = Math.max(0, workspaceWrites - 1); workspaceRevision++; }
+  });
   async function enter() {
     const version = generation;
-    const [config, status, session] = await Promise.all([api('config'), api('status'), api('session')]);
+    const session = await api('session');
     if (version !== generation || disposed) return;
-    state.config = config; state.status = status;
+    const role = session.role;
+    if (!['owner', 'admin', 'maintainer', 'operator', 'viewer'].includes(role)) throw new Error('账号权限无效');
+    state.role = role; state.adminUsername = session.username; state.totpEnabled = Boolean(session.totpEnabled);
+    if (role !== 'owner') {
+      state.authenticated = true; state.refreshMessage = '实时更新';
+      if (hasMinRole('maintainer')) {
+        const [config, status] = await Promise.all([api('workspace/config'), api('status')]);
+        if (version !== generation || disposed) return;
+        state.config = config; state.status = status;
+        state.scheduledChatTimes = [...(config.scheduledChatTimes ?? defaultChatTimes)];
+        state.groupRules = (Array.isArray(config.allowedGroups) ? config.allowedGroups : []).map(normalizeGroupRule).filter(Boolean);
+        state.automation = Object.fromEntries(adminAutomationFields.map(key => [key, config[key] ?? (booleanFields.has(key) ? false : key === 'groupContextWindowSize' ? 12 : '')]));
+      }
+      syncHash();
+      await loadWorkspaceStatus();
+      if (role === 'maintainer') void loadNapcat();
+      schedule();
+      return;
+    }
+    const [config, status] = await Promise.all([api('config'), api('status')]);
+    if (version !== generation || disposed) return;
+    state.config = config; state.status = status; state.qqSmsLoginAvailable = Boolean(config.qqSmsLoginAvailable);
     state.scheduledChatTimes = [...(config.scheduledChatTimes ?? defaultChatTimes)];
     state.connection = Object.fromEntries(connectionFields.map(key => [key, config[key] ?? '']));
     state.model = Object.fromEntries(modelFields.map(key => [key, config[key] ?? '']));
@@ -485,15 +648,18 @@ export function useConsole() {
     state.healthEmail = Object.fromEntries(emailFields.map(key => [key, config[key] ?? (key === 'smtpPort' ? 465 : key === 'smtpSecure' ? true : '')]));
     state.groupRules = (Array.isArray(config.allowedGroups) ? config.allowedGroups : []).map(normalizeGroupRule).filter(Boolean);
     state.privateUsers = [...(config.allowedPrivateUsers || [])];
+    state.automation = Object.fromEntries(automationFields.map(key => [key, key === 'asrApiKey' ? '' : config[key] ?? (booleanFields.has(key) ? false : key === 'groupContextWindowSize' ? 12 : '')]));
     state.adminUsername = session.username; state.totpEnabled = Boolean(session.totpEnabled); state.retentionDays = String(config.conversationRetentionDays ?? 0); state.authenticated = true; state.refreshMessage = '实时更新'; syncHash(); schedule();
     void loadNapcat(); void loadHealth(); if (config.modelApiKeyConfigured) void loadModels();
+    if (state.qqLoginMode === 'sms' && state.qqSmsLoginAvailable) void loadQQSmsStatus();
+    if (state.page === 'security') void loadAutoBackup();
   }
   const createAdmin = () => run('adminSetup', async () => {
     state.adminSetupError = '';
     try {
       await post('setup-admin', { ...state.adminSetup });
       state.adminSetupRequired = false;
-      state.adminSetup = { username: '', password: '', confirmPassword: '' };
+      state.adminSetup = { username: '', password: '', confirmPassword: '', setupCode: '' };
       await enter();
     } catch (error) {
       state.adminSetupError = error.message;
@@ -520,10 +686,123 @@ export function useConsole() {
   function cancelTotpLogin() {
     state.loginRequiresTotp = false; state.loginTotpCode = ''; state.loginError = '';
   }
+  function validSmsPhone(phone) { return /^1[3-9]\d{9}$/.test(phone) || /^\+861[3-9]\d{9}$/.test(phone) || (/^\+[1-9]\d{7,14}$/.test(phone) && !phone.startsWith('+86')); }
+  function setLoginMode(mode) {
+    if (mode === state.loginMode || state.busy.login) return;
+    state.loginMode = mode;
+    state.loginUsername = ''; state.loginPassword = ''; state.loginRequiresTotp = false; state.loginTotpCode = '';
+    state.smsLogin.phone = ''; state.smsLogin.code = ''; state.smsLogin.challenge = ''; state.smsLogin.totpCode = '';
+    state.loginError = '';
+  }
+  const sendSmsLoginCode = () => run('smsSend', async () => {
+    state.loginError = '';
+    const phone = state.smsLogin.phone.trim();
+    if (!validSmsPhone(phone)) { state.loginError = '请输入有效的手机号'; return; }
+    if (state.smsLogin.countdown > 0) return;
+    try {
+      const data = await post('login/sms/send', { phone });
+      state.smsLogin.cooldownUntil = Date.now() + (Number(data.retryAfterSeconds) || 60) * 1000;
+      state.smsLogin.countdown = Math.ceil((state.smsLogin.cooldownUntil - Date.now()) / 1000);
+      state.smsLogin.code = '';
+    } catch (error) {
+      if (error.retryAfterSeconds) { state.smsLogin.cooldownUntil = Date.now() + error.retryAfterSeconds * 1000; state.smsLogin.countdown = error.retryAfterSeconds; }
+      state.loginError = error.message;
+    }
+  });
+  const loginSms = () => run('login', async () => {
+    state.loginError = '';
+    try {
+      let result;
+      if (state.smsLogin.challenge) {
+        const totpCode = state.smsLogin.totpCode.trim();
+        if (!totpCode) { state.loginError = '请输入动态验证码或恢复码'; return; }
+        result = await post('login/sms/totp', { challenge: state.smsLogin.challenge, totpCode });
+      } else {
+        const phone = state.smsLogin.phone.trim(), code = state.smsLogin.code.trim();
+        if (!validSmsPhone(phone)) { state.loginError = '请输入有效的手机号'; return; }
+        if (!/^\d{6}$/.test(code)) { state.loginError = '请输入 6 位短信验证码'; return; }
+        result = await post('login/sms', { phone, code, rememberMe: state.loginRemember });
+      }
+      if (result?.requiresTotp) {
+        state.smsLogin.challenge = result.challenge;
+        state.smsLogin.code = ''; state.smsLogin.totpCode = '';
+        return;
+      }
+      state.smsLogin = { phone: '', code: '', challenge: '', totpCode: '', cooldownUntil: 0, countdown: 0 };
+      await enter();
+    } catch (error) { state.loginError = error.message; }
+  });
+  function cancelSmsTotpLogin() {
+    state.smsLogin.challenge = ''; state.smsLogin.totpCode = ''; state.smsLogin.code = ''; state.loginError = '';
+  }
+  function clearPhoneSecrets() {
+    const phone = state.phoneSecurity;
+    phone.phone = ''; phone.currentPassword = ''; phone.code = ''; phone.totpCode = '';
+    phone.removePassword = ''; phone.removeTotpCode = ''; phone.error = ''; phone.notice = '';
+  }
+  async function loadPhone() {
+    if (!state.authenticated) return;
+    const version = generation;
+    try {
+      const data = await api('security/phone');
+      if (version !== generation || disposed) return;
+      state.phoneSecurity.available = Boolean(data.available);
+      state.phoneSecurity.maskedPhone = data.maskedPhone || '';
+    } catch (error) {
+      if (version === generation && !disposed) state.phoneSecurity.error = error.message;
+    }
+  }
+  const sendPhoneCode = () => run('phoneSend', async () => {
+    const target = state.phoneSecurity;
+    target.error = ''; target.notice = '';
+    const phone = target.phone.trim();
+    if (!validSmsPhone(phone)) { target.error = '请输入有效的手机号'; return; }
+    if (!target.currentPassword) { target.error = '请输入当前管理密码'; return; }
+    if (target.countdown > 0) return;
+    try {
+      const data = await post('security/phone/send', { phone, currentPassword: target.currentPassword });
+      target.cooldownUntil = Date.now() + (Number(data.retryAfterSeconds) || 60) * 1000;
+      target.countdown = Math.ceil((target.cooldownUntil - Date.now()) / 1000);
+      target.notice = '短信服务商已受理，请查收验证码';
+    } catch (error) {
+      if (error.retryAfterSeconds) { target.cooldownUntil = Date.now() + error.retryAfterSeconds * 1000; target.countdown = error.retryAfterSeconds; }
+      target.error = error.message;
+    }
+  });
+  const savePhone = () => run('phoneSave', async () => {
+    const target = state.phoneSecurity;
+    target.error = ''; target.notice = '';
+    const phone = target.phone.trim(), code = target.code.trim();
+    if (!validSmsPhone(phone)) { target.error = '请输入有效的手机号'; return; }
+    if (!/^\d{6}$/.test(code)) { target.error = '请输入 6 位短信验证码'; return; }
+    if (!target.currentPassword) { target.error = '请输入当前管理密码'; return; }
+    if (state.totpEnabled && !target.totpCode.trim()) { target.error = '请输入动态验证码或恢复码'; return; }
+    try {
+      const data = await api('security/phone', { method: 'PUT', body: JSON.stringify({ phone, currentPassword: target.currentPassword, code, totpCode: target.totpCode.trim() }) });
+      clearPhoneSecrets();
+      target.available = Boolean(data.available); target.maskedPhone = data.maskedPhone || '';
+      target.notice = '手机号已验证并绑定';
+    } catch (error) { target.error = error.message; }
+  });
+  const removePhone = async () => {
+    if (!await askConfirmation({ title: '解绑登录手机号？', description: '解绑后将无法使用短信验证码登录。', confirmText: '确认解绑', tone: 'danger' })) return;
+    return run('phoneRemove', async () => {
+      const target = state.phoneSecurity;
+      target.error = ''; target.notice = '';
+      if (!target.removePassword) { target.error = '请输入当前管理密码'; return; }
+      if (state.totpEnabled && !target.removeTotpCode.trim()) { target.error = '请输入动态验证码或恢复码'; return; }
+      try {
+        const data = await api('security/phone', { method: 'DELETE', body: JSON.stringify({ currentPassword: target.removePassword, totpCode: target.removeTotpCode.trim() }) });
+        clearPhoneSecrets();
+        target.available = Boolean(data.available); target.maskedPhone = data.maskedPhone || '';
+        target.notice = '手机号已解绑';
+      } catch (error) { target.error = error.message; }
+    });
+  };
   const logout = () => run('logout', async () => { await post('logout'); showLogin(); });
   const toggle = () => run('toggle', async () => {
     const version = generation;
-    const config = await api('config', { method: 'PUT', body: JSON.stringify({ enabled: !state.config.enabled }) });
+    const config = await api(configPath(), { method: 'PUT', body: JSON.stringify({ enabled: !state.config.enabled }) });
     if (version !== generation || disposed) return;
     applyConfig(config);
     notify(state.config.enabled ? '机器人已启用' : '机器人已暂停');
@@ -534,7 +813,7 @@ export function useConsole() {
     if (version !== generation || disposed) return;
     applyConfig(config);
     for (const key of ['onebotToken', 'napcatToken']) if (state.connection[key] === submitted[key]) state.connection[key] = '';
-    state.qrcode = null; state.qrError = ''; state.napcat = null; napcatGeneration++;
+    state.qrcode = null; state.qrError = ''; state.napcat = null; state.napcatQuickAccounts = []; state.napcatQuickError = ''; napcatGeneration++;
     notify('连接配置已保存'); void loadNapcat(true);
   });
   const saveModel = () => run('model', async () => {
@@ -545,7 +824,7 @@ export function useConsole() {
     applyConfig(saved);
     for (const key of modelFields) {
       if (state.model[key] !== submitted[key]) continue;
-      if (key === 'deepseekKey' || key === 'openaiKey') state.model[key] = '';
+      if (key === 'deepseekKey' || key === 'openaiKey' || key === 'serpApiKey') state.model[key] = '';
       else if (Object.hasOwn(saved, key)) state.model[key] = saved[key];
     }
     state.deepseekResult = ''; notify(`模型配置已保存：${state.config.activeModel}`); void loadModels();
@@ -564,8 +843,8 @@ export function useConsole() {
   const saveGroups = () => run('groups', async () => {
     const version = generation, submitted = copyDraft(state.groupRules);
     const saved = new Map((state.config.allowedGroups || []).map(normalizeGroupRule).filter(Boolean).map(rule => [rule.id, rule]));
-    const allowedGroups = submitted.map(rule => ({ id: rule.id, ds: rule.ds !== false, video: rule.video !== false, scheduledChat: saved.get(rule.id)?.scheduledChat ?? true }));
-    const config = await api('config', { method: 'PUT', body: JSON.stringify({ allowedGroups }) });
+    const allowedGroups = submitted.map(rule => ({ id: rule.id, ds: rule.ds !== false, video: rule.video !== false, scheduledChat: saved.get(rule.id)?.scheduledChat ?? true, ...(saved.get(rule.id)?.welcome === false ? { welcome: false } : {}) }));
+    const config = await api(configPath(), { method: 'PUT', body: JSON.stringify({ allowedGroups }) });
     if (version !== generation || disposed) return;
     const draft = mergeGroupDraft(state.groupRules, submitted, (config.allowedGroups || []).map(normalizeGroupRule).filter(Boolean));
     applyConfig(config); state.groupRules = draft;
@@ -645,7 +924,12 @@ export function useConsole() {
     state.subscriptionDraft = entry ? Object.fromEntries(Object.keys(defaults).map(k => [k, Array.isArray(entry[k]) ? [...entry[k]] : entry[k] ?? defaults[k]])) : defaults;
     closeSubscriptionPreview();
   }
-  function closeSubscriptionPreview() { previewRevision++; state.subscriptionPreview = null; }
+  function closeSubscriptionPreview() {
+    previewRevision++;
+    if (previewController) { previewController.abort(); previewController = null; }
+    state.subscriptionPreview = null;
+    state.busy.subscriptionAction = false;
+  }
   const saveSubscription = () => run('subscriptionEdit', async () => {
     const version = generation, id = state.subscriptionEditId, editVersion = subscriptionEditRevision, submitted = copyDraft(state.subscriptionDraft);
     const existingIds = new Set((state.subscriptions?.entries || []).map(entry => entry.id));
@@ -663,12 +947,22 @@ export function useConsole() {
   });
   const subscriptionAction = (id, action) => run('subscriptionAction', async () => {
     const version = generation, previewVersion = action === 'preview' ? ++previewRevision : previewRevision;
-    if (action === 'preview') state.subscriptionPreview = { id, loading: true, title: state.subscriptions?.entries.find(entry => entry.id === id)?.name || '订阅源', items: [], warnings: [], error: '' };
+    let activeController = null;
+    if (action === 'preview') {
+      previewController?.abort();
+      activeController = new AbortController();
+      previewController = activeController;
+      state.subscriptionPreview = { id, loading: true, title: state.subscriptions?.entries.find(entry => entry.id === id)?.name || '订阅源', items: [], warnings: [], error: '' };
+    }
     let data;
-    try { data = await post(`subscriptions/${id}/${action}`); }
-    catch (error) {
+    try {
+      data = await post(`subscriptions/${id}/${action}`, {}, activeController ? { signal: activeController.signal } : {});
+    } catch (error) {
+      if (error?.aborted || (action === 'preview' && previewVersion !== previewRevision)) return;
       if (action === 'preview' && version === generation && previewVersion === previewRevision) state.subscriptionPreview = { ...state.subscriptionPreview, loading: false, error: error.message };
       throw error;
+    } finally {
+      if (activeController && previewController === activeController) previewController = null;
     }
     if (version !== generation || disposed) return;
     if (action === 'preview') { if (previewVersion === previewRevision) state.subscriptionPreview = { id, ...data, loading: false, error: '' }; return; }
@@ -712,7 +1006,7 @@ export function useConsole() {
   });
   const toggleMusic = () => run('music', async () => {
     const version = generation;
-    const config = await api('config', { method: 'PUT', body: JSON.stringify({ musicEnabled: state.config.musicEnabled === false }) });
+    const config = await api(configPath(), { method: 'PUT', body: JSON.stringify({ musicEnabled: state.config.musicEnabled === false }) });
     if (version !== generation || disposed) return;
     applyConfig(config); notify(config.musicEnabled ? '音乐点播已开启' : '音乐点播已关闭');
   });
@@ -740,16 +1034,16 @@ export function useConsole() {
   }
   const saveScheduledChatTimes = () => run('scheduledChat', async () => {
     const submitted = [...(state.scheduledChatTimes || [])];
-    const config = await updateScheduledChat('config', { scheduledChatTimes: submitted }, '定时聊天时间已保存（北京时间）');
+    const config = await updateScheduledChat(configPath(), { scheduledChatTimes: submitted }, '定时聊天时间已保存（北京时间）');
     if (config && sameDraft(state.scheduledChatTimes, submitted)) state.scheduledChatTimes = [...config.scheduledChatTimes];
   });
   const toggleScheduledChat = () => run('scheduledChat', () => {
     const enabled = state.config.proactiveChatEnabled === false;
-    return updateScheduledChat('config', { proactiveChatEnabled: enabled }, enabled ? '定时聊天已开启' : '定时聊天已关闭，免 @ 续聊也已停止');
+    return updateScheduledChat(configPath(), { proactiveChatEnabled: enabled }, enabled ? '定时聊天已开启' : '定时聊天已关闭，免 @ 续聊也已停止');
   });
   const toggleScheduledFollowup = () => run('scheduledChat', () => {
     const enabled = state.config.groupFollowupEnabled === false;
-    return updateScheduledChat('config', { groupFollowupEnabled: enabled }, enabled ? '免 @ 续聊已开启' : '免 @ 续聊已关闭');
+    return updateScheduledChat(configPath(), { groupFollowupEnabled: enabled }, enabled ? '免 @ 续聊已开启' : '免 @ 续聊已关闭');
   });
   const toggleScheduledChatGroup = id => run('scheduledChat', () => {
     const rule = (state.config.allowedGroups || []).map(normalizeGroupRule).find(rule => rule?.id === id);
@@ -769,17 +1063,46 @@ export function useConsole() {
       if (action === 'poll' && data.qr.state === 'success') void loadLinkStatus();
     } catch (error) { if (version === generation && !disposed) state.bilibiliError = error.message; }
   });
-  const douyinRequest = (action = '', input = {}) => run('douyin', async () => {
+  const douyinRequest = (action = '', input = {}) => run(action === 'cancel' ? 'douyinCancel' : 'douyin', async () => {
     const version = generation; state.douyinError = '';
     try {
       const data = action ? await post(`links/douyin/${action}`, input) : await api('links/douyin');
       if (version !== generation || disposed) return;
       if (action === 'qrcode') state.douyinQr = data;
       else if (action === 'poll') { state.douyinQr = data.qr; state.douyin = data.status; }
-      else { state.douyin = data; if (!action && data.qr) state.douyinQr = data.qr; if (action === 'cancel') state.douyinQr = null; }
+      else {
+        state.douyin = data;
+        if (!action && data.qr) state.douyinQr = data.qr;
+        if (!action && data.challenge) state.douyinChallenge = data.challenge;
+        if (action === 'cancel') { state.douyinQr = null; state.busy.douyin = false; }
+      }
       if (action === 'check' || action === 'poll' && data.qr.state === 'success') void loadLinkStatus();
       if (state.douyinQr?.state !== 'verification_required') { state.douyinVerification = null; state.douyinVerificationError = ''; state.douyinVerificationNotice = ''; }
+      if (!state.douyinChallenge?.active) { state.douyinChallengeView = null; }
     } catch (error) { if (version === generation && !disposed) state.douyinError = error.message; }
+  });
+  const douyinChallengeRequest = input => run(input ? 'douyinChallenge' : 'douyinChallengeRefresh', async () => {
+    const version = generation;
+    if (input) { state.douyinChallengeError = ''; state.douyinChallengeNotice = ''; }
+    try {
+      const data = await post(`links/douyin/challenge${input ? '/interact' : ''}`, input || {});
+      if (version !== generation || disposed || state.page !== 'plugins' || state.pluginDetail !== 'links' || state.linkCookiePlatform !== 'douyin') return;
+      if (data.challenge) state.douyinChallenge = data.challenge;
+      if (!input || data.image) state.douyinChallengeView = data;
+      if (data.verified) {
+        state.douyinChallengeView = null;
+        state.douyinChallengeNotice = data.challenge?.detail || '安全验证已完成，现在可直接返回 QQ 重新查询！';
+      } else if (data.cancelled) {
+        state.douyinChallengeView = null;
+        state.douyinChallengeNotice = '';
+      } else if (input) {
+        state.douyinChallengeNotice = data.image ? '画面已更新，如尚未通过请直接继续拖动或点击。' : '操作已发送，如滑块未通过请刷新后继续拖动；如已完成请稍候…';
+      }
+    } catch (error) {
+      if (version === generation && !disposed && state.page === 'plugins' && state.pluginDetail === 'links' && state.linkCookiePlatform === 'douyin') {
+        state.douyinChallengeError = error.message;
+      }
+    }
   });
   const douyinVerificationRequest = input => run('douyinVerification', async () => {
     const version = generation, qr = state.douyinQr;
@@ -806,7 +1129,7 @@ export function useConsole() {
       if (version !== generation || disposed) return;
       updateCookieStatus(data); clearCookieDraft();
       if (platform === 'bilibili') { state.bilibiliQr = null; void bilibiliRequest(); }
-      if (platform === 'douyin') { state.douyinQr = null; void douyinRequest(); }
+      if (platform === 'douyin') { state.douyinQr = null; state.douyinChallenge = null; state.douyinChallengeView = null; void douyinRequest(); }
       notify(`平台登录态已保存${data.ignored ? `，已忽略 ${data.ignored} 条其他平台 Cookie` : ''}；对新解析任务生效`);
     } catch (error) { if (version === generation && !disposed) state.linkCookieError = error.message; }
   });
@@ -821,7 +1144,7 @@ export function useConsole() {
         if (version !== generation || disposed) return;
         updateCookieStatus(data); clearCookieDraft(); notify('该平台的登录态已清除');
         if (data.platform === 'bilibili') { state.bilibiliQr = null; void bilibiliRequest(); }
-        if (data.platform === 'douyin') { state.douyinQr = null; void douyinRequest(); }
+        if (data.platform === 'douyin') { state.douyinQr = null; state.douyinChallenge = null; state.douyinChallengeView = null; void douyinRequest(); }
       } catch (error) { if (version === generation && !disposed) state.linkCookieError = error.message; }
     });
   };
@@ -837,9 +1160,24 @@ export function useConsole() {
     catch (error) { state.deepseekError = true; state.deepseekResult = error.message; }
   });
   const changePassword = () => run('password', async () => {
-    if (state.password.newPassword !== state.password.confirmPassword) { notify('两次输入的新密码不一致', true); return; }
-    await post('password', { currentPassword: state.password.currentPassword, newPassword: state.password.newPassword });
-    showLogin(); notify('密码已更新，请重新登录');
+    state.passwordError = '';
+    if (state.password.newPassword.length < 8 || state.password.newPassword.length > 256) {
+      state.passwordError = '新密码长度需为 8–256 个字符';
+      notify(state.passwordError, true);
+      return;
+    }
+    if (state.password.newPassword !== state.password.confirmPassword) {
+      state.passwordError = '两次输入的新密码不一致';
+      notify(state.passwordError, true);
+      return;
+    }
+    try {
+      await post('password', { currentPassword: state.password.currentPassword, newPassword: state.password.newPassword });
+      showLogin(); notify('密码已更新，请重新登录');
+    } catch (error) {
+      state.passwordError = error.message;
+      throw error;
+    }
   });
   const saveRetentionDays = () => run('retention', async () => {
     const version = generation;
@@ -918,9 +1256,35 @@ export function useConsole() {
     state.backupExport = { currentPassword: '', backupPassword: '' };
     notify('加密备份已生成并开始下载');
   });
-  function applyNapcat(data) {
+  let quickLoginLoadedKey = '';
+  let quickLoginLoading = false;
+  async function loadNapcatQuickAccounts(force = false) {
+    if (!state.authenticated || !state.napcat?.webui?.authenticated || state.napcat?.qq?.state === 'online') {
+      if (state.napcat?.qq?.state === 'online') { state.napcatQuickAccounts = []; state.napcatQuickError = ''; quickLoginLoadedKey = ''; }
+      return;
+    }
+    if (quickLoginLoading) return;
+    const nextKey = `${napcatGeneration}:${state.napcat?.qq?.state}`;
+    if (!force && state.napcatQuickAccounts.length > 0 && quickLoginLoadedKey === nextKey) return;
+    quickLoginLoading = true;
+    const version = generation, napcatVersion = napcatGeneration;
+    try {
+      const data = await api('napcat/quick-login');
+      if (version === generation && napcatVersion === napcatGeneration && !disposed) {
+        const accounts = Array.isArray(data?.accounts) ? data.accounts : [];
+        state.napcatQuickAccounts = accounts;
+        quickLoginLoadedKey = accounts.length > 0 ? nextKey : '';
+      }
+    } catch { /* 快速登录列表探测失败不影响常规扫码流程。 */ }
+    finally { quickLoginLoading = false; }
+  }
+  function applyNapcat(data, { forceQuickAccounts = false } = {}) {
     state.napcat = data;
-    if (data.qq?.state === 'online') { state.qrcode = null; state.qrError = ''; }
+    if (data.qq?.state === 'online') {
+      state.qrcode = null; state.qrError = ''; state.napcatQuickAccounts = []; state.napcatQuickError = ''; quickLoginLoadedKey = '';
+    } else if (state.page === 'connection' && data?.webui?.authenticated) {
+      void loadNapcatQuickAccounts(forceQuickAccounts);
+    }
   }
   async function loadNapcat(force = false) {
     if ((napcatLoading && !force) || !state.authenticated) return;
@@ -928,7 +1292,7 @@ export function useConsole() {
     const version = generation, napcatVersion = napcatGeneration;
     try {
       const data = force ? await post('napcat/refresh') : await api('napcat/status');
-      if (version === generation && napcatVersion === napcatGeneration && !disposed) applyNapcat(data);
+      if (version === generation && napcatVersion === napcatGeneration && !disposed) applyNapcat(data, { forceQuickAccounts: force });
     } catch (error) {
       if (version === generation && napcatVersion === napcatGeneration) state.napcat = { qq: { state: 'unknown', label: '状态未知', detail: error.message }, webui: {}, onebot: {}, account: {} };
     } finally { napcatLoading = false; }
@@ -938,6 +1302,22 @@ export function useConsole() {
     try { applyNapcat(await post('napcat/connect', { totpCode: state.totpCode })); notify('NapCat 管理接口已连接'); }
     finally { state.totpCode = ''; }
   });
+  const quickLoginNapcat = uin => run('napcatQuickLogin', async () => {
+    const version = generation;
+    state.napcatQuickError = '';
+    try {
+      const data = await post('napcat/quick-login', { uin: String(uin || '').trim() });
+      if (version !== generation || disposed) return;
+      napcatGeneration++;
+      applyNapcat(data);
+      notify('已通过已授信缓存快速登录 QQ');
+    } catch (error) {
+      if (version === generation && !disposed) {
+        state.napcatQuickError = error.message;
+        void loadNapcat(true);
+      }
+    }
+  });
   const getQrcode = (refresh = false) => run('qrcode', async () => {
     state.qrError = '';
     if (refresh) state.qrcode = null;
@@ -945,27 +1325,114 @@ export function useConsole() {
     catch (error) { state.qrcode = null; state.qrError = error.message; }
     void loadNapcat(true);
   });
-  const logoutNapcat = () => run('napcatLogout', async () => {
-    const account = state.napcat?.account;
-    const who = account?.nickname && account?.userId ? `${account.nickname}（QQ ${account.userId}）` : account?.userId ? `QQ ${account.userId}` : '当前登录的 QQ 账号';
-    if (!await askConfirmation({
-      title: '退出当前 QQ 登录？',
-      description: `将退出 ${who} 的 QQ 会话并清理当前登录缓存。`,
-      detail: '退出后机器人将暂停收发 QQ 消息，并自动备份清理登录缓存后重启 NapCat；之后可在本页重新扫码登录。',
-      confirmText: '退出 QQ 登录',
-      tone: 'danger'
+  function clearQQSmsSecrets() {
+    state.qqSms.password = ''; state.qqSms.code = ''; state.qqSms.ticket = '';
+  }
+  function applyQQSmsStatus(data) {
+    state.qqSms.status = data;
+    if (data?.online) clearQQSmsSecrets();
+  }
+  async function loadQQSmsStatus() {
+    if (!state.qqSmsLoginAvailable || state.qqSms.loading || !state.authenticated) return;
+    state.qqSms.loading = true;
+    try { applyQQSmsStatus(await api('qq-sms/status')); state.qqSms.error = ''; }
+    catch (error) { state.qqSms.error = error.message; }
+    finally { state.qqSms.loading = false; }
+  }
+  const setQQLoginMode = mode => {
+    if (!['qrcode', 'sms'].includes(mode) || (mode === 'sms' && !state.qqSmsLoginAvailable)) return;
+    state.qqLoginMode = mode; state.qqSms.error = ''; clearQQSmsSecrets();
+    if (mode === 'sms') void loadQQSmsStatus();
+  };
+  const startQQSmsLogin = () => run('qqSmsStart', async () => {
+    state.qqSms.error = '';
+    const uin = state.qqSms.uin.trim(), password = state.qqSms.password;
+    if (!/^\d{5,20}$/.test(uin)) { state.qqSms.error = '请输入有效的 QQ 号'; return; }
+    if (!password || password.length > 256) { state.qqSms.error = '请输入 QQ 密码（最多 256 字符）'; return; }
+    try {
+      applyQQSmsStatus(await post('qq-sms/login', { uin, password }));
+      state.qqSms.uin = uin;
+      notify('已提交 QQ 密码登录，请按状态完成验证');
+      void loadNapcat(true);
+    } catch (error) { state.qqSms.error = error.message; }
+    finally { state.qqSms.password = ''; }
+  });
+  const requestQQSmsCode = () => run('qqSmsRequest', async () => {
+    state.qqSms.error = ''; state.qqSms.code = '';
+    try { applyQQSmsStatus(await post('qq-sms/sms/request', {})); }
+    catch (error) { state.qqSms.error = error.message; }
+  });
+  const submitQQSmsCode = () => run('qqSmsVerify', async () => {
+    state.qqSms.error = '';
+    const code = state.qqSms.code.trim();
+    if (!/^\d{6}$/.test(code)) { state.qqSms.error = '请输入 6 位短信验证码'; return; }
+    try {
+      applyQQSmsStatus(await post('qq-sms/sms/verify', { code }));
+      notify('短信验证码已提交，正在复核 QQ 在线状态'); void loadNapcat(true);
+    } catch (error) { state.qqSms.error = error.message; }
+    finally { state.qqSms.code = ''; }
+  });
+  const submitQQSmsTicket = () => run('qqSmsTicket', async () => {
+    state.qqSms.error = '';
+    const ticket = state.qqSms.ticket.trim();
+    if (!ticket || ticket.length > 4096) { state.qqSms.error = '请输入人工验证后获得的 ticket'; return; }
+    try { applyQQSmsStatus(await post('qq-sms/ticket', { ticket })); }
+    catch (error) { state.qqSms.error = error.message; }
+    finally { state.qqSms.ticket = ''; }
+  });
+  const cancelQQSmsLogin = () => run('qqSmsCancel', async () => {
+    if (state.qqSms.status?.online && !await askConfirmation({
+      title: '停止短信协议端登录？',
+      description: '将停止当前 go-cqhttp 登录流程，机器人会暂停通过该协议端收发 QQ 消息。',
+      detail: '设备缓存会保留，QQ 密码和短信验证码不会被保存。',
+      confirmText: '停止登录', tone: 'danger'
     })) return;
+    try {
+      applyQQSmsStatus(await post('qq-sms/cancel', {}));
+      clearQQSmsSecrets(); notify('已停止短信协议端登录'); void loadNapcat(true);
+    } catch (error) { state.qqSms.error = error.message; }
+  });
+  const runNapcatLifecycle = (busyKey, endpoint, { confirm, successMessage }) => run(busyKey, async () => {
+    if (!await askConfirmation(confirm)) return;
     const version = generation;
     state.qrcode = null; state.qrError = '';
-    const data = await post('napcat/logout');
+    const data = await post(endpoint);
     if (version !== generation || disposed) return;
     napcatGeneration++;
     applyNapcat(data);
-    notify('已退出 QQ 登录，可重新扫码登录');
+    notify(successMessage);
   });
+  const restartNapcat = () => runNapcatLifecycle('napcatRestart', 'napcat/restart', {
+    confirm: {
+      title: '重启 NapCat 登录服务？',
+      description: '将重启容器内的 NapCat 登录进程，并保留现有 QQ 会话缓存。',
+      detail: '适合登录服务初始化卡住或二维码无法生成时使用；若重启后仍卡住，可再点击「退出 QQ 登录」清理缓存。',
+      confirmText: '重启服务',
+      tone: 'default'
+    },
+    successMessage: '已重启 NapCat 登录服务'
+  });
+  const logoutNapcat = () => {
+    const account = state.napcat?.account;
+    const who = account?.nickname && account?.userId ? `${account.nickname}（QQ ${account.userId}）` : account?.userId ? `QQ ${account.userId}` : '当前登录的 QQ 账号';
+    return runNapcatLifecycle('napcatLogout', 'napcat/logout', {
+      confirm: {
+        title: '退出当前 QQ 登录？',
+        description: `将退出 ${who} 的 QQ 会话并清理当前登录缓存。`,
+        detail: '退出后机器人将暂停收发 QQ 消息，并自动备份清理登录缓存后重启 NapCat；之后可在本页重新扫码登录。',
+        confirmText: '退出 QQ 登录',
+        tone: 'danger'
+      },
+      successMessage: '已退出 QQ 登录，可重新扫码登录'
+    });
+  };
   onMounted(async () => {
     window.addEventListener('hashchange', syncHash); window.addEventListener('popstate', syncHash);
-    try { state.adminSetupRequired = (await api('setup')).required; if (!state.adminSetupRequired) await enter(); }
+    smsTimer = setInterval(() => {
+      state.smsLogin.countdown = Math.max(0, Math.ceil((state.smsLogin.cooldownUntil - Date.now()) / 1000));
+      state.phoneSecurity.countdown = Math.max(0, Math.ceil((state.phoneSecurity.cooldownUntil - Date.now()) / 1000));
+    }, 1000);
+    try { const setup = await api('setup'); state.adminSetupRequired = setup.required; state.smsLoginAvailable = Boolean(setup.smsLoginAvailable); if (!state.adminSetupRequired) await enter(); }
     catch (error) { showLogin(); if (error.message !== '请先登录管理后台') state.loginError = error.message; }
     finally { state.ready = true; }
   });
@@ -1066,20 +1533,14 @@ export function useConsole() {
   const saveFunSettings = (toggleOnly = false) => run('funSettings', async () => {
     if (!state.fun) return;
     const version = generation;
-    settingsRevision.fun += 1;
-    settingsWrites.fun += 1;
     const submitted = copyDraft(state.funSettings);
     const input = toggleOnly === true ? { enabled: !state.fun.settings.enabled } : submitted;
-    try {
-      const data = await api('fun', { method: 'PUT', body: JSON.stringify(input) });
-      if (version !== generation || disposed) return;
-      state.fun = data; state.funError = '';
-      if (toggleOnly === true) state.funSettings.enabled = mergeDraft(state.funSettings.enabled, submitted.enabled, data.settings.enabled);
-      else state.funSettings = mergeDraft(state.funSettings, submitted, data.settings);
-      notify('群聊娱乐设置已保存');
-    } finally {
-      settingsWrites.fun = Math.max(0, settingsWrites.fun - 1);
-    }
+    const data = await api('fun', { method: 'PUT', body: JSON.stringify(input) });
+    if (version !== generation || disposed) return;
+    state.fun = data; state.funError = '';
+    if (toggleOnly === true) state.funSettings.enabled = mergeDraft(state.funSettings.enabled, submitted.enabled, data.settings.enabled);
+    else state.funSettings = mergeDraft(state.funSettings, submitted, data.settings);
+    notify('群聊娱乐设置已保存');
   });
   async function loadFunQuotes({ groupId = '', keyword = '' } = {}) {
     if (!state.authenticated) return;
@@ -1126,6 +1587,7 @@ export function useConsole() {
           breakfast: '',
           lunch: '11:30',
           dinner: '17:30',
+          watchReport: '12:30',
           ...(data?.settings?.pushSlots || {})
         }
       };
@@ -1141,29 +1603,383 @@ export function useConsole() {
   const saveHealthPlannerSettings = (toggleOnly = false) => run('healthPlannerSettings', async () => {
     if (!state.healthPlanner) return;
     const version = generation;
-    settingsRevision['health-planner'] += 1;
-    settingsWrites['health-planner'] += 1;
     const submitted = copyDraft(state.healthPlannerSettings);
     const input = toggleOnly === true ? { enabled: !state.healthPlanner.settings.enabled } : submitted;
+    const data = await api('health-planner', { method: 'PUT', body: JSON.stringify(input) });
+    if (version !== generation || disposed) return;
+    state.healthPlanner = data; state.healthPlannerError = '';
+    if (toggleOnly === true) state.healthPlannerSettings.enabled = mergeDraft(state.healthPlannerSettings.enabled, submitted.enabled, data.settings.enabled);
+    else state.healthPlannerSettings = mergeDraft(state.healthPlannerSettings, submitted, data.settings);
+    notify('健康饮食插件设置已保存');
+  });
+  const loadWorldsCommentary = (refresh = false) => run('worldsStatus', async () => {
+    const version = generation, revision = settingsRevision.worlds;
     try {
-      const data = await api('health-planner', { method: 'PUT', body: JSON.stringify(input) });
-      if (version !== generation || disposed) return;
-      state.healthPlanner = data; state.healthPlannerError = '';
-      if (toggleOnly === true) state.healthPlannerSettings.enabled = mergeDraft(state.healthPlannerSettings.enabled, submitted.enabled, data.settings.enabled);
-      else state.healthPlannerSettings = mergeDraft(state.healthPlannerSettings, submitted, data.settings);
-      notify('健康饮食插件设置已保存');
-    } finally {
-      settingsWrites['health-planner'] = Math.max(0, settingsWrites['health-planner'] - 1);
+      const data = await api(refresh === true ? 'worlds-commentary?refresh=1' : 'worlds-commentary');
+      if (version !== generation || disposed || revision !== settingsRevision.worlds || settingsWrites.worlds) return;
+      const raw = data?.settings || {};
+      const nextSettings = {
+        enabled: raw.enabled !== false,
+        adminQqs: Array.isArray(raw.adminQqs) ? [...raw.adminQqs] : [],
+        allowGroupAdmins: raw.allowGroupAdmins !== false,
+        pollIntervalSeconds: Number(raw.pollIntervalSeconds || 15),
+        commentaryCooldownSeconds: Number(raw.commentaryCooldownSeconds || 35),
+        idleSummaryMinutes: Number(raw.idleSummaryMinutes || 8),
+        freeChatEnabled: raw.freeChatEnabled !== false,
+        freeChatCooldownSeconds: Number(raw.freeChatCooldownSeconds || 10),
+        tavernToneEnabled: raw.tavernToneEnabled !== false,
+        autoWatchLive: raw.autoWatchLive !== false,
+        maxSessionHours: Number(raw.maxSessionHours || 6)
+      };
+      state.worldsCommentarySettings = state.worldsCommentarySettings && state.worldsCommentary?.settings
+        ? mergeDraft(state.worldsCommentarySettings, state.worldsCommentary.settings, nextSettings)
+        : copyDraft(nextSettings);
+      state.worldsCommentary = {
+        ...(data || {}),
+        settings: nextSettings,
+        sessions: Array.isArray(data?.sessions) ? data.sessions : [],
+        overview: data?.overview || { live: [], upcoming: [], completed: [] }
+      };
+      state.worldsCommentaryError = '';
+    } catch (error) {
+      if (version === generation && !disposed) state.worldsCommentaryError = error.message;
     }
   });
-  onUnmounted(() => { disposed = true; generation++; resolveConfirmation(false); clearTimeout(pollTimer); clearTimeout(liveTimer); clearTimeout(toastTimer); window.removeEventListener('hashchange', syncHash); window.removeEventListener('popstate', syncHash); });
+  const saveWorldsCommentarySettings = (toggleOnly = false) => run('worldsSettings', async () => {
+    if (!state.worldsCommentary) return;
+    const version = generation;
+    const submitted = copyDraft(state.worldsCommentarySettings);
+    const input = toggleOnly === true ? { enabled: !state.worldsCommentary.settings.enabled } : submitted;
+    const data = await api('worlds-commentary', { method: 'PUT', body: JSON.stringify(input) });
+    if (version !== generation || disposed) return;
+    state.worldsCommentary = data; state.worldsCommentaryError = '';
+    if (toggleOnly === true) state.worldsCommentarySettings.enabled = mergeDraft(state.worldsCommentarySettings.enabled, submitted.enabled, data.settings.enabled);
+    else state.worldsCommentarySettings = mergeDraft(state.worldsCommentarySettings, submitted, data.settings);
+    notify(toggleOnly === true ? '世界赛实时解说开关已保存' : '世界赛实时解说设置已保存');
+  });
+  const addWorldsAdminQq = async qq => {
+    const clean = String(qq ?? '').trim();
+    if (!/^\d{5,20}$/.test(clean)) throw new Error('请输入 5–20 位纯数字 QQ 号');
+    if (!state.worldsCommentarySettings) return;
+    if (!state.worldsCommentarySettings.adminQqs.includes(clean)) {
+      state.worldsCommentarySettings.adminQqs.push(clean);
+    }
+    await saveWorldsCommentarySettings(false);
+  };
+  const removeWorldsAdminQq = async qq => {
+    const clean = String(qq ?? '').trim();
+    if (!state.worldsCommentarySettings) return;
+    state.worldsCommentarySettings.adminQqs = state.worldsCommentarySettings.adminQqs.filter(item => item !== clean);
+    await saveWorldsCommentarySettings(false);
+  };
+  const startWorldsSession = ({ groupId, targetKey, mode = 'live', query = '', durationSeconds = 0 } = {}) => run('worldsSession', async () => {
+    const resolvedTarget = String(targetKey || groupId || '').trim();
+    const data = await api('worlds-commentary/start', {
+      method: 'POST',
+      body: JSON.stringify({
+        targetKey: resolvedTarget,
+        groupId: resolvedTarget,
+        mode,
+        query,
+        ...(Number(durationSeconds) > 0 ? { durationSeconds: Number(durationSeconds) } : {})
+      })
+    });
+    state.worldsCommentary = { ...data, settings: data.settings || state.worldsCommentary?.settings };
+    state.worldsCommentaryError = '';
+    const isPrivate = resolvedTarget.startsWith('private:');
+    notify(Number(durationSeconds) > 0
+      ? `已开启 ${Number(durationSeconds)} 秒世界赛回放测试`
+      : mode === 'replay'
+        ? '已启动世界赛回放试播'
+        : isPrivate ? '已开启私聊世界赛解说' : '已开启群内世界赛解说并解除 @ 限制');
+  });
+  const stopWorldsSession = targetKey => run('worldsSession', async () => {
+    const resolvedTarget = String(targetKey || '').trim();
+    const data = await api('worlds-commentary/stop', {
+      method: 'POST',
+      body: JSON.stringify({ targetKey: resolvedTarget, groupId: resolvedTarget })
+    });
+    state.worldsCommentary = { ...data, settings: data.settings || state.worldsCommentary?.settings };
+    state.worldsCommentaryError = '';
+    notify(resolvedTarget.startsWith('private:') ? '已停止该私聊世界赛解说' : '已停止该群世界赛解说并恢复 @ 限制');
+  });
+  const queryString = params => {
+    const search = new URLSearchParams();
+    Object.entries(params || {}).forEach(([key, value]) => {
+      const text = String(value ?? '').trim();
+      if (text) search.set(key, text);
+    });
+    const text = search.toString();
+    return text ? `?${text}` : '';
+  };
+  const toggleAutomationFlag = (key, label) => {
+    const next = state.config[key] === false;
+    return run('automation', async () => {
+      const version = generation;
+      const saved = await api(configPath(), { method: 'PUT', body: JSON.stringify({ [key]: next }) });
+      if (version !== generation || disposed) return;
+      applyConfig(saved);
+      notify(`${label}已${next ? '开启' : '关闭'}`);
+    });
+  };
+  const saveAutomationSettings = () => run('automation', async () => {
+    const submitted = copyDraft(state.automation), version = generation;
+    const fields = isOwnerOrLegacy() ? automationFields : adminAutomationFields;
+    const saved = await api(configPath(), { method: 'PUT', body: JSON.stringify(configPatch(submitted, fields)) });
+    if (version !== generation || disposed) return;
+    applyConfig(saved);
+    if (state.automation.asrApiKey === submitted.asrApiKey) state.automation.asrApiKey = '';
+    notify('群管与多模态配置已保存');
+  });
+  const toggleWelcomeGroup = groupId => run('automation', async () => {
+    const version = generation, target = String(groupId ?? '').trim();
+    let toggled = false;
+    const allowedGroups = (state.config.allowedGroups || []).map(normalizeGroupRule).filter(Boolean).map(rule => {
+      const enabled = rule.welcome !== false;
+      const next = rule.id === target ? !enabled : enabled;
+      if (rule.id === target) toggled = next;
+      return { id: rule.id, ds: rule.ds, video: rule.video, scheduledChat: rule.scheduledChat, ...(next === false ? { welcome: false } : {}) };
+    });
+    const saved = await api(configPath(), { method: 'PUT', body: JSON.stringify({ allowedGroups }) });
+    if (version !== generation || disposed) return;
+    applyConfig(saved);
+    notify(`群 ${target} 的入群欢迎${toggled ? '已开启' : '已关闭'}`);
+  });
+  const toggleCustomCommands = () => toggleAutomationFlag('customCommandsEnabled', '自定义指令');
+  const loadCustomCommands = () => run('customCommandsLoad', async () => {
+    const version = generation;
+    state.customCommands.loading = true;
+    try {
+      const data = await api('custom-commands');
+      if (version !== generation || disposed) return;
+      state.customCommands.rules = Array.isArray(data?.rules) ? data.rules : [];
+      state.customCommands.error = '';
+    } catch (error) {
+      if (version === generation && !disposed) state.customCommands.error = error.message;
+    } finally {
+      if (version === generation) state.customCommands.loading = false;
+    }
+  });
+  const saveCustomCommands = rules => run('customCommands', async () => {
+    const version = generation;
+    const data = await api('custom-commands', { method: 'PUT', body: JSON.stringify({ rules }) });
+    if (version !== generation || disposed) return;
+    state.customCommands.rules = Array.isArray(data?.rules) ? data.rules : rules;
+    state.customCommands.error = '';
+    notify('自定义指令已保存');
+  });
+  const loadKnowledge = (params = {}) => run('knowledgeLoad', async () => {
+    const version = generation;
+    state.kbMemory.loading = true;
+    try {
+      const data = await api(`knowledge${queryString({ scopeId: params.scopeId ?? state.kbMemory.scopeId, query: params.query ?? state.kbMemory.query })}`);
+      if (version !== generation || disposed) return;
+      state.kbMemory.items = Array.isArray(data?.items) ? data.items : [];
+      state.kbMemory.total = Number(data?.total ?? state.kbMemory.items.length);
+      state.kbMemory.error = '';
+    } catch (error) {
+      if (version === generation && !disposed) state.kbMemory.error = error.message;
+    } finally {
+      if (version === generation) state.kbMemory.loading = false;
+    }
+  });
+  const saveKnowledgeEntry = (entry, id = null) => run('knowledgeSave', async () => {
+    const version = generation;
+    await api('knowledge' + (id ? `/${encodeURIComponent(id)}` : ''), { method: id ? 'PUT' : 'POST', body: JSON.stringify(entry) });
+    if (version !== generation || disposed) return;
+    await loadKnowledge();
+    notify('知识条目已保存');
+  });
+  const deleteKnowledgeEntry = async id => {
+    if (!await askConfirmation({ title: '删除这条知识条目？', description: '删除后群内检索将不再匹配该条目。', confirmText: '确认删除', tone: 'danger' })) return;
+    return run('knowledgeDelete', async () => {
+      const version = generation;
+      await api(`knowledge/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (version !== generation || disposed) return;
+      await loadKnowledge();
+      notify('知识条目已删除');
+    });
+  };
+  const loadMemories = (params = {}) => run('memoryLoad', async () => {
+    const version = generation;
+    state.kbMemory.memoryLoading = true;
+    try {
+      const data = await api(`memory${queryString({ scopeType: params.scopeType ?? state.kbMemory.memoryScopeType, scopeId: params.scopeId ?? state.kbMemory.memoryScopeId, query: params.query ?? state.kbMemory.memoryQuery })}`);
+      if (version !== generation || disposed) return;
+      state.kbMemory.memoryItems = Array.isArray(data?.items) ? data.items : [];
+      state.kbMemory.memoryTotal = Number(data?.total ?? state.kbMemory.memoryItems.length);
+      state.kbMemory.error = '';
+    } catch (error) {
+      if (version === generation && !disposed) state.kbMemory.error = error.message;
+    } finally {
+      if (version === generation) state.kbMemory.memoryLoading = false;
+    }
+  });
+  const addMemoryFact = payload => run('memorySave', async () => {
+    const version = generation;
+    await post('memory', payload);
+    if (version !== generation || disposed) return;
+    await loadMemories();
+    notify('长期记忆已保存');
+  });
+  const deleteMemoryFact = async id => {
+    if (!await askConfirmation({ title: '删除这条长期记忆？', description: '删除后模型将不再使用该条记忆。', confirmText: '确认删除', tone: 'danger' })) return;
+    return run('memoryDelete', async () => {
+      const version = generation;
+      await api(`memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (version !== generation || disposed) return;
+      await loadMemories();
+      notify('长期记忆已删除');
+    });
+  };
+  const loadReminders = () => run('reminderLoad', async () => {
+    const version = generation;
+    state.kbMemory.reminderLoading = true;
+    try {
+      const data = await api(`reminders${queryString({ groupId: state.kbMemory.reminderGroupId })}`);
+      if (version !== generation || disposed) return;
+      state.kbMemory.reminderItems = Array.isArray(data?.items) ? data.items : Array.isArray(data?.reminders) ? data.reminders : [];
+      state.kbMemory.error = '';
+    } catch (error) {
+      if (version === generation && !disposed) state.kbMemory.error = error.message;
+    } finally {
+      if (version === generation) state.kbMemory.reminderLoading = false;
+    }
+  });
+  const addReminder = payload => run('reminderSave', async () => {
+    const version = generation;
+    await post('reminders', payload);
+    if (version !== generation || disposed) return;
+    await loadReminders();
+    notify('定时提醒已保存');
+  });
+  const deleteReminder = async id => {
+    if (!await askConfirmation({ title: '删除这条定时提醒？', description: '删除后该提醒将不再触发。', confirmText: '确认删除', tone: 'danger' })) return;
+    return run('reminderDelete', async () => {
+      const version = generation;
+      await api(`reminders/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (version !== generation || disposed) return;
+      await loadReminders();
+      notify('定时提醒已删除');
+    });
+  };
+  const loadAutoBackup = () => run('autoBackupLoad', async () => {
+    const version = generation;
+    try {
+      const data = await api('backup/settings');
+      if (version !== generation || disposed) return;
+      const previous = state.autoBackup.settings;
+      state.autoBackup = {
+        ...state.autoBackup,
+        settings: { ...previous, ...(data?.settings || {}), passphrase: previous.passphrase || '' },
+        backups: Array.isArray(data?.backups) ? data.backups : state.autoBackup.backups,
+        loaded: true,
+        error: ''
+      };
+    } catch (error) {
+      if (version === generation && !disposed) state.autoBackup.error = error.message;
+    }
+  });
+  const saveAutoBackupSettings = () => run('autoBackup', async () => {
+    const version = generation, settings = state.autoBackup.settings;
+    const passphrase = String(settings.passphrase ?? '').trim();
+    const data = await api('backup/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        enabled: Boolean(settings.enabled),
+        intervalHours: Number(settings.intervalHours),
+        keepCount: Number(settings.keepCount),
+        ...(passphrase ? { passphrase } : {})
+      })
+    });
+    if (version !== generation || disposed) return;
+    state.autoBackup.settings = { ...state.autoBackup.settings, ...(data?.settings || {}), passphrase: '' };
+    if (Array.isArray(data?.backups)) state.autoBackup.backups = data.backups;
+    state.autoBackup.loaded = true; state.autoBackup.error = '';
+    notify('自动备份设置已保存');
+  });
+  const runManualAutoBackup = () => run('autoBackupRun', async () => {
+    const version = generation;
+    const data = await post('backup/run', {});
+    if (version !== generation || disposed) return;
+    if (Array.isArray(data?.backups)) state.autoBackup.backups = data.backups;
+    if (data?.settings) state.autoBackup.settings = { ...state.autoBackup.settings, ...data.settings, passphrase: state.autoBackup.settings.passphrase || '' };
+    state.autoBackup.loaded = true; state.autoBackup.error = '';
+    notify('自动备份已完成');
+  });
+  const inspectBackup = () => run('backupInspect', async () => {
+    const version = generation, restore = state.backupRestore;
+    const fileName = String(restore.fileName ?? '').trim();
+    const backupBase64 = String(restore.backupBase64 ?? '').trim();
+    if (!fileName && !backupBase64) { state.backupRestore.error = '请先选择备份文件'; return; }
+    state.backupRestore.inspecting = true; state.backupRestore.error = '';
+    try {
+      const res = await post('backup/inspect', { ...(fileName ? { fileName } : { backupBase64 }), backupPassword: restore.backupPassword });
+      if (version !== generation || disposed) return;
+      state.backupRestore.inspectResult = res?.info ?? null;
+      notify('备份文件解析完成');
+    } catch (error) {
+      if (version === generation && !disposed) state.backupRestore.error = error.message;
+    } finally {
+      if (version === generation) state.backupRestore.inspecting = false;
+    }
+  });
+  const searchConversationMessages = () => run('chatMessageSearch', async () => {
+    const version = generation, search = state.chatMessageSearch;
+    search.loading = true;
+    try {
+      const data = await api(`conversations/search${queryString({ mode: search.mode, query: search.query, scope: search.scope, status: search.status })}`);
+      if (version !== generation || disposed) return;
+      search.items = Array.isArray(data?.items) ? data.items : [];
+      search.total = Number(data?.total ?? search.items.length);
+      search.error = '';
+    } catch (error) {
+      if (version === generation && !disposed) search.error = error.message;
+    } finally {
+      if (version === generation) search.loading = false;
+    }
+  });
+  const openSearchResultSession = item => selectConversation({ id: item.conversationId, groupId: item.groupId, userId: item.userId, userName: item.userName });
+  const exportConversationFile = (id, format = 'markdown') => run('chatExport', async () => {
+    const version = generation;
+    const response = await fetch(`/api/conversations/${encodeURIComponent(id)}/export?format=${encodeURIComponent(format)}&scope=thread`, { headers: { 'X-Admin-Request': '1' } });
+    if (version !== generation || disposed) return;
+    if (response.status === 401) { showLogin(); throw new Error('登录已过期，请重新登录'); }
+    if (!response.ok) {
+      let message = '导出失败，请稍后重试';
+      try { const data = await response.json(); if (data?.error) message = data.error; } catch {}
+      throw new Error(message);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const encodedName = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+    const plainName = /filename="?([^";]+)"?/i.exec(disposition)?.[1];
+    let fileName = `conversation-${id}.${format === 'json' ? 'json' : 'md'}`;
+    try {
+      if (encodedName) fileName = decodeURIComponent(encodedName.trim());
+      else if (plainName) fileName = plainName.trim();
+    } catch {}
+    const url = URL.createObjectURL(blob);
+    try {
+      const link = document.createElement('a');
+      link.href = url; link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    notify('会话记录导出已开始下载');
+  });
+  onUnmounted(() => { disposed = true; generation++; previewController?.abort(); previewController = null; resolveConfirmation(false); clearTimeout(pollTimer); clearTimeout(liveTimer); clearTimeout(toastTimer); clearInterval(smsTimer); window.removeEventListener('hashchange', syncHash); window.removeEventListener('popstate', syncHash); });
 
   return reactive({
-    state, api, notify, navigate, refresh, login, cancelTotpLogin, logout, createAdmin, bindApiKey, toggle, saveConnection, saveModel, revealToken, testOnebot, testDeepseek, changePassword, saveRetentionDays, startTotpSetup, enableTotp, disableTotp, exportEncryptedBackup, loadLiveTasks, selectLiveTask, askConfirmation, resolveConfirmation,
+    state, api, notify, navigate, refresh, hasMinRole, isOwnerOrLegacy, loadWorkspaceStatus, setWorkspaceEnabled, login, cancelTotpLogin, setLoginMode, sendSmsLoginCode, loginSms, cancelSmsTotpLogin, loadPhone, sendPhoneCode, savePhone, removePhone, logout, createAdmin, bindApiKey, toggle, saveConnection, saveModel, revealToken, testOnebot, testDeepseek, changePassword, saveRetentionDays, startTotpSetup, enableTotp, disableTotp, exportEncryptedBackup, loadLiveTasks, selectLiveTask, askConfirmation, resolveConfirmation,
     addGroupRule, removeGroupRule, saveGroups, addPrivateUser, removePrivateUser, savePrivateUsers,
-    refreshNapcat, connectNapcat, getQrcode, logoutNapcat,
+    refreshNapcat, connectNapcat, getQrcode, restartNapcat, logoutNapcat, loadNapcatQuickAccounts, quickLoginNapcat,
+    setQQLoginMode, startQQSmsLogin, requestQQSmsCode, submitQQSmsCode, submitQQSmsTicket, cancelQQSmsLogin, loadQQSmsStatus,
     loadModels, openLogDetail, closeLogDetail, loadLogDetail,
-    loadLinkStatus, saveLinks, toggleLinks, toggleMusic, bilibiliRequest, douyinRequest, douyinVerificationRequest,
+    loadLinkStatus, saveLinks, toggleLinks, toggleMusic, bilibiliRequest, douyinRequest, douyinVerificationRequest, douyinChallengeRequest,
     loadHealth, probeSubscription, saveHealthEmail, testHealthEmail, healthEmailDirty,
     toggleScheduledChat, toggleScheduledFollowup, toggleScheduledChatGroup, saveScheduledChatTimes,
     resetCheckinDraft,
@@ -1173,6 +1989,12 @@ export function useConsole() {
     loadGameCalendar, saveGameCalendarSettings, saveGameRedeemCode, removeGameRedeemCode, saveGameActivity, removeGameActivity, syncGameCalendar,
     loadFun, saveFunSettings, loadFunQuotes, deleteFunQuote,
     loadHealthPlanner, saveHealthPlannerSettings,
+    loadWorldsCommentary, saveWorldsCommentarySettings, addWorldsAdminQq, removeWorldsAdminQq, startWorldsSession, stopWorldsSession,
+    saveAutomationSettings, toggleWelcomeGroup, toggleCustomCommands, toggleAutomationFlag,
+    loadCustomCommands, saveCustomCommands,
+    loadKnowledge, saveKnowledgeEntry, deleteKnowledgeEntry, loadMemories, addMemoryFact, deleteMemoryFact, loadReminders, addReminder, deleteReminder,
+    loadAutoBackup, saveAutoBackupSettings, runManualAutoBackup, inspectBackup,
+    searchConversationMessages, openSearchResultSession, exportConversationFile,
     loadCheckin, saveCheckin,
     saveLinkCookie, removeLinkCookie, clearCookieDraft,
     loadConversations, searchConversations, selectConversation, loadConversation, resetConversation, deleteConversation, pruneConversations,

@@ -4,13 +4,32 @@
 const eventLimit = 2 * 1024 * 1024;
 const messageLimit = 8 * 1024 * 1024;
 const jsonLimit = 16 * 1024 * 1024;
+const defaultIdleTimeoutMs = 300_000;
+export const toolReasoningSymbol = Symbol('tool-reasoning-content');
 
-export async function readChatResponse(response, { onDelta = () => {}, ensure = () => {} } = {}) {
+/** Read a stream chunk with an idle ceiling so half-open TCP sockets cannot hang readers indefinitely. */
+export async function readChunkWithIdleTimeout(reader, idleTimeoutMs = defaultIdleTimeoutMs) {
+  if (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0) return reader.read();
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('上游响应长时间无数据，已断开重连')), idleTimeoutMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([reader.read(), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function readChatResponse(response, { onDelta = () => {}, ensure = () => {}, idleTimeoutMs = defaultIdleTimeoutMs } = {}) {
   const streaming = /text\/event-stream/i.test(response.headers.get('content-type') || '');
   const reader = response.body.getReader(), decoder = new TextDecoder();
   let size = 0, pending = '', event = [], eventBytes = 0, messageBytes = 0, ended = false, finished = false, usage;
-  let content = '', role = 'assistant', finishReason = null;
+  let content = '', reasoning = '', role = 'assistant', finishReason = null;
   const tools = new Map(), chunks = [];
+  const reasoningLimit = 256 * 1024;
+  let reasoningBytes = 0;
   function retain(text) {
     if (typeof text !== 'string') return '';
     messageBytes += Buffer.byteLength(text);
@@ -33,6 +52,14 @@ export async function readChatResponse(response, { onDelta = () => {}, ensure = 
     const delta = choice.delta || {};
     if (typeof delta.role === 'string') role = delta.role;
     content += retain(delta.content);
+    if (typeof delta.reasoning_content === 'string' && delta.reasoning_content && reasoningBytes < reasoningLimit) {
+      const piece = delta.reasoning_content;
+      const bytes = Buffer.byteLength(piece);
+      if (reasoningBytes + bytes <= reasoningLimit) {
+        reasoning += piece;
+        reasoningBytes += bytes;
+      }
+    }
     for (const tool of delta.tool_calls || []) {
       if (!Number.isInteger(tool.index) || tool.index < 0 || tool.index > 10) throw Error('上游工具调用格式错误');
       const previous = tools.get(tool.index) || { id: '', type: 'function', function: { name: '', arguments: '' } };
@@ -52,7 +79,7 @@ export async function readChatResponse(response, { onDelta = () => {}, ensure = 
   }
   try {
     while (true) {
-      ensure(); const { value, done } = await reader.read(); ensure(); if (done) break;
+      ensure(); const { value, done } = await readChunkWithIdleTimeout(reader, idleTimeoutMs); ensure(); if (done) break;
       if (!streaming) {
         size += value.length; if (size > jsonLimit) throw Error('上游非流式响应超过 16 MiB，已停止接收');
         chunks.push(value); continue;
@@ -71,7 +98,7 @@ export async function readChatResponse(response, { onDelta = () => {}, ensure = 
     }
     pending += decoder.decode(); if (pending) line(pending.replace(/\r$/, '')); dispatch();
     if (!ended && !finished) throw Error('上游流式响应中断，未收到完成标记');
-    return { choices: [{ message: { role, content: content || null, ...(tools.size ? { tool_calls: [...tools.entries()].sort(([a], [b]) => a - b).map(([, value]) => value) } : {}) }, finish_reason: finishReason }], ...(usage ? { usage } : {}) };
+    return { choices: [{ message: { role, content: content || null, ...(tools.size ? { tool_calls: [...tools.entries()].sort(([a], [b]) => a - b).map(([, value]) => value), ...(reasoning ? { [toolReasoningSymbol]: reasoning } : {}) } : {}) }, finish_reason: finishReason }], ...(usage ? { usage } : {}) };
   } catch (error) { await reader.cancel().catch(() => {}); throw error; }
   finally { reader.releaseLock(); }
 }

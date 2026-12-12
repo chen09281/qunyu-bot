@@ -1,5 +1,8 @@
 import { groupRule, privateAllowed } from '../bot.mjs';
-import { messageSegments, originalImageUrl, resolveMessageImages } from '../images.mjs';
+import { extractCommandText, messageSegments, originalImageUrl, resolveMessageImages } from '../images.mjs';
+import { onebotFailureInfo } from '../onebot-errors.mjs';
+import { FunHelpImage } from './help-image.mjs';
+import { PollManager, parseDecisionOptions, parseGroupDecisionCommand, pickDecision } from './decision.mjs';
 import {
   parseDiceCommand,
   rollDiceExpr,
@@ -10,20 +13,6 @@ import {
 
 const qq = value => /^\d{5,20}$/.test(String(value));
 
-function extractPlainText(segments) {
-  return segments.filter(s => s.type === 'text').map(s => String(s.data?.text || '')).join('').trim();
-}
-
-function extractFirstMentionedQq(segments, selfId) {
-  for (const s of segments) {
-    if (s.type === 'at') {
-      const target = String(s.data?.qq || '').trim();
-      if (/^\d{5,20}$/.test(target) && target !== String(selfId)) return target;
-    }
-  }
-  return '';
-}
-
 function extractQuotedText(quoted) {
   const segs = messageSegments(quoted?.message);
   return segs.map(s => {
@@ -33,43 +22,52 @@ function extractQuotedText(quoted) {
   }).join('').trim();
 }
 
-export function parseFunCommand(event) {
-  const segments = messageSegments(event.message);
-  if (segments.some(s => !['text', 'at', 'reply', 'image'].includes(s.type))) return null;
-  const text = extractPlainText(segments);
-  if (!text) return null;
+function parseFunInternal(event) {
+  const extracted = extractCommandText(event?.message, event?.self_id, { allowMedia: true, allowAtOther: true });
+  if (!extracted || !extracted.text) return null;
+  const { text, segments, mentionedQq } = extracted;
 
   // 1. TRPG 跑团骰子 (.r / .ra / .rh)
   const dice = parseDiceCommand(text);
-  if (dice) return { type: 'dice', dice };
+  if (dice) return { type: 'dice', dice, prefixed: false };
 
-  // 2. 斜杠 / 井号指令
+  // 2. 群投票与帮我选（/投票 @某人 仍交给「谁是卧底」处理）
+  const decision = parseGroupDecisionCommand(event);
+  if (decision) return { ...decision, prefixed: true };
+
+  // 3. 斜杠 / 井号指令
   const m = /^[/#](玩法|娱乐|今日运势|运势|抽签|喜报|悲报|举牌|加字|存语录|语录|删语录|群日报|今日总结|十连|抽卡|欧非榜|海龟汤|汤|问|卧底|加入|开始|投票)(?:$|\s)([\s\S]*)$/.exec(text);
   if (!m) return null;
   const cmd = m[1];
   const arg = String(m[2] || '').trim();
   const replySeg = segments.find(s => s.type === 'reply');
-  const mentionedQq = extractFirstMentionedQq(segments, event.self_id);
 
-  if (cmd === '玩法' || cmd === '娱乐') return { type: 'help', arg };
-  if (cmd === '今日运势' || cmd === '运势' || cmd === '抽签') return { type: 'fortune' };
-  if (cmd === '喜报') return { type: 'meme', mode: 'xi_bao', arg };
-  if (cmd === '悲报') return { type: 'meme', mode: 'bei_bao', arg };
-  if (cmd === '举牌') return { type: 'meme', mode: 'signboard', arg };
-  if (cmd === '加字') return { type: 'meme', mode: 'caption', arg };
-  if (cmd === '存语录') return { type: 'quote_add', arg, replyId: replySeg?.data?.id || '' };
-  if (cmd === '语录') return { type: 'quote_get', arg };
-  if (cmd === '删语录') return { type: 'quote_del', arg };
-  if (cmd === '群日报' || cmd === '今日总结') return { type: 'daily_report', arg };
-  if (cmd === '十连' || cmd === '抽卡') return { type: 'gacha', arg };
-  if (cmd === '欧非榜') return { type: 'gacha_rank' };
-  if (cmd === '海龟汤') return { type: 'soup', arg };
-  if (cmd === '汤' || cmd === '问') return { type: 'soup_ask', arg };
-  if (cmd === '卧底') return { type: 'undercover', arg };
-  if (cmd === '加入') return { type: 'undercover', arg: '加入' };
-  if (cmd === '开始') return { type: 'undercover', arg: '开始' };
-  if (cmd === '投票') return { type: 'undercover_vote', arg, mentionedQq };
+  if (cmd === '玩法' || cmd === '娱乐') return { type: 'help', arg, prefixed: true };
+  if (cmd === '今日运势' || cmd === '运势' || cmd === '抽签') return { type: 'fortune', prefixed: true };
+  if (cmd === '喜报') return { type: 'meme', mode: 'xi_bao', arg, prefixed: true };
+  if (cmd === '悲报') return { type: 'meme', mode: 'bei_bao', arg, prefixed: true };
+  if (cmd === '举牌') return { type: 'meme', mode: 'signboard', arg, prefixed: true };
+  if (cmd === '加字') return { type: 'meme', mode: 'caption', arg, prefixed: true };
+  if (cmd === '存语录') return { type: 'quote_add', arg, replyId: replySeg?.data?.id || '', prefixed: true };
+  if (cmd === '语录') return { type: 'quote_get', arg, prefixed: true };
+  if (cmd === '删语录') return { type: 'quote_del', arg, prefixed: true };
+  if (cmd === '群日报' || cmd === '今日总结') return { type: 'daily_report', arg, prefixed: true };
+  if (cmd === '十连' || cmd === '抽卡') return { type: 'gacha', arg, prefixed: true };
+  if (cmd === '欧非榜') return { type: 'gacha_rank', prefixed: true };
+  if (cmd === '海龟汤') return { type: 'soup', arg, prefixed: true };
+  if (cmd === '汤' || cmd === '问') return { type: 'soup_ask', arg, prefixed: true };
+  if (cmd === '卧底') return { type: 'undercover', arg, prefixed: true };
+  if (cmd === '加入') return { type: 'undercover', arg: '加入', prefixed: true };
+  if (cmd === '开始') return { type: 'undercover', arg: '开始', prefixed: true };
+  if (cmd === '投票') return { type: 'undercover_vote', arg, mentionedQq, prefixed: true };
   return null;
+}
+
+export function parseFunCommand(event) {
+  const parsed = parseFunInternal(event);
+  if (!parsed) return null;
+  const { prefixed, ...rest } = parsed;
+  return rest;
 }
 
 export function funHelpText() {
@@ -84,6 +82,10 @@ export function funHelpText() {
     '· /喜报 <文案> · /悲报 <文案> · /举牌 <文案>',
     '· 回复或附带图片发 /加字 上句|下句：制作梗图',
     '· /十连 [鸣潮/绝区零/方舟/终末地] · /欧非榜',
+    '【群投票与选择困难】',
+    '· /发起投票 标题|选项A|选项B（群聊）：发起群内投票',
+    '· /投票 <序号> · /投票结果 · /结束投票',
+    '· /帮我选 选项A|选项B：帮你随机选一个（群聊/私聊均可）',
     '【派对桌游】',
     '· .r [1d100] / .ra [技能 65] / .rh [1d100]：TRPG 跑团骰娘',
     '· /海龟汤 开局 [主题] · /汤 <问题> · /汤 猜 <答案> · /海龟汤 提示|揭晓',
@@ -92,14 +94,18 @@ export function funHelpText() {
 }
 
 export class FunCommands {
-  constructor(store, funService, { onebot, log = () => {}, now = Date.now } = {}) {
+  constructor(store, funService, { onebot, log = () => {}, now = Date.now, helpImage } = {}) {
     this.store = store;
     this.funService = funService;
     this.onebot = onebot;
     this.log = log;
     this.now = now;
+    this.helpImage = helpImage === undefined
+      ? (funService?.cardRenderer?.available ? new FunHelpImage() : null)
+      : helpImage;
     this.undercover = new UndercoverManager({ now });
     this.soup = new SoupManager({ now });
+    this.polls = new PollManager({ now });
     this.jobs = new Set();
     this.active = new Set();
     this.seen = new Map();
@@ -111,25 +117,29 @@ export class FunCommands {
     return this.funService.store.getSettings();
   }
 
-  canHandle(event) {
+  canHandle(event, { requireEnabled = true } = {}) {
     const settings = this.funSettings();
-    if (this.closed || !this.store.config.enabled || !settings.enabled) return false;
+    if (this.closed || !this.store.config.enabled || (requireEnabled && !settings.enabled)) return false;
     return event.message_type === 'group'
       ? groupRule(this.store.config, event.group_id).allowed
       : privateAllowed(this.store.config, event.user_id);
   }
 
-  async sendReply(event, text, imageBuffer = null) {
-    const settings = this.funSettings();
-    if (this.closed || !this.store.config.enabled || !settings.enabled) return;
+  async sendReply(event, text, imageBuffer = null, { requireEnabled = true } = {}) {
+    if (!this.canHandle(event, { requireEnabled })) return;
     const isGroup = event.message_type === 'group';
     const target = isGroup ? { group_id: event.group_id } : { user_id: event.user_id };
     if (imageBuffer && Buffer.isBuffer(imageBuffer)) {
-      await this.onebot(isGroup ? 'send_group_msg' : 'send_private_msg', {
-        ...target,
-        message: [{ type: 'image', data: { file: `base64://${imageBuffer.toString('base64')}` } }]
-      }, this.store.config, 120);
-      return;
+      try {
+        await this.onebot(isGroup ? 'send_group_msg' : 'send_private_msg', {
+          ...target,
+          message: [{ type: 'image', data: { file: `base64://${imageBuffer.toString('base64')}` } }]
+        }, this.store.config, 120);
+        return;
+      } catch (error) {
+        if (error?.qqSessionInvalid || onebotFailureInfo(error).kind === 'auth') throw error;
+        if (!text) throw error;
+      }
     }
     await this.onebot(isGroup ? 'send_group_msg' : 'send_private_msg', {
       ...target,
@@ -157,9 +167,8 @@ export class FunCommands {
   }
 
   receive(event) {
-    const parsed = parseFunCommand(event);
+    const parsed = parseFunInternal(event);
     if (!parsed) return null;
-    if (!this.funSettings().enabled) return null;
 
     const isGroup = event.message_type === 'group';
     const config = this.store.config;
@@ -169,17 +178,20 @@ export class FunCommands {
       !qq(event.self_id) ||
       !qq(event.user_id) ||
       String(event.user_id) === String(event.self_id) ||
-      (config.botId && String(event.self_id) !== config.botId) ||
       event.message_id == null ||
       (isGroup && !qq(event.group_id)) ||
-      !this.canHandle(event)
+      !this.canHandle(event, { requireEnabled: false })
     ) {
       return { ignored: 'fun_unauthorized' };
     }
+    const pluginEnabled = this.funSettings().enabled !== false;
+    if (!pluginEnabled && !parsed.prefixed) return null;
 
     const now = this.now();
-    const key = isGroup ? `group:${event.group_id}` : `private:${event.user_id}`;
-    const id = `${event.self_id}:${key}:${event.message_id}`;
+    const scopeKey = isGroup ? `group:${event.group_id}` : `private:${event.user_id}`;
+    const isGameStateCmd = ['soup', 'soup_ask', 'undercover', 'undercover_vote'].includes(parsed.type);
+    const key = isGroup && !isGameStateCmd ? `${event.group_id}:${event.user_id}` : scopeKey;
+    const id = `${event.self_id}:${scopeKey}:${event.message_id}`;
     for (const map of [this.seen, this.cooldowns]) {
       for (const [k, at] of map) if (now - at > 600000) map.delete(k);
     }
@@ -191,7 +203,9 @@ export class FunCommands {
     this.cooldowns.set(key, now);
     this.active.add(key);
 
-    const job = this.execute(event, parsed)
+    const job = (!pluginEnabled
+      ? this.sendReply(event, '娱乐工坊插件当前已在后台关闭。', null, { requireEnabled: false })
+      : this.execute(event, parsed))
       .catch(error => {
         this.log('error', `娱乐指令执行失败：${error.message}`, { source: 'fun', type: parsed.type });
       })
@@ -200,7 +214,7 @@ export class FunCommands {
         this.jobs.delete(job);
       });
     this.jobs.add(job);
-    return { accepted: true, fun: true, type: parsed.type };
+    return { accepted: true, fun: true, type: parsed.type, ...(pluginEnabled ? {} : { disabledNotice: true }) };
   }
 
   async execute(event, parsed) {
@@ -213,7 +227,73 @@ export class FunCommands {
 
     try {
       if (parsed.type === 'help') {
+        if (this.helpImage) {
+          try {
+            const file = await this.helpImage.create();
+            if (!this.canHandle(event)) return;
+            if (file) {
+              await this.onebot(isGroup ? 'send_group_msg' : 'send_private_msg', {
+                ...(isGroup ? { group_id: event.group_id } : { user_id: event.user_id }),
+                message: [{ type: 'image', data: { file } }]
+              }, this.store.config, 120);
+              return;
+            }
+          } catch (error) {
+            if (error?.qqSessionInvalid || onebotFailureInfo(error).kind === 'auth') throw error;
+          }
+        }
         await this.sendReply(event, funHelpText());
+        return;
+      }
+
+      if (parsed.type === 'poll_create') {
+        if (settings.gamesEnabled === false) { await this.sendReply(event, '群投票功能已在后台关闭'); return; }
+        if (!isGroup) { await this.sendReply(event, '群投票仅支持在群聊中发起，私聊可以试试「/帮我选 A|B」'); return; }
+        if (parsed.error) throw new Error(parsed.error);
+        const res = this.polls.createPoll(event.group_id, userId, parsed.spec);
+        await this.sendGroupNotice(event.group_id, res.text);
+        return;
+      }
+
+      if (parsed.type === 'poll_vote') {
+        if (settings.gamesEnabled === false) { await this.sendReply(event, '群投票功能已在后台关闭'); return; }
+        if (!isGroup) { await this.sendReply(event, '群投票仅支持在群聊中进行，私聊可以试试「/帮我选 A|B」'); return; }
+        if (!this.polls.getActivePoll(event.group_id)) {
+          if (this.undercover.getRoom(event.group_id)) {
+            await this.sendReply(event, '「/投票」在谁是卧底对局中请使用「/投票 @某人」投出嫌疑人');
+          } else {
+            await this.sendReply(event, '本群当前没有进行中的投票，先发送「/发起投票 标题|选项1|选项2」吧');
+          }
+          return;
+        }
+        const res = this.polls.vote(event.group_id, userId, parsed.index);
+        await this.sendReply(event, `✅ 已记录你的选择：「${res.votedOption}」，当前共 ${res.totalVotes} 票。`);
+        return;
+      }
+
+      if (parsed.type === 'poll_status') {
+        if (settings.gamesEnabled === false) { await this.sendReply(event, '群投票功能已在后台关闭'); return; }
+        if (!isGroup) { await this.sendReply(event, '群投票结果仅在群聊中展示'); return; }
+        const res = this.polls.status(event.group_id);
+        await this.sendReply(event, res.text);
+        return;
+      }
+
+      if (parsed.type === 'poll_close') {
+        if (settings.gamesEnabled === false) { await this.sendReply(event, '群投票功能已在后台关闭'); return; }
+        if (!isGroup) { await this.sendReply(event, '群投票仅在群聊中进行'); return; }
+        const isAdmin = ['admin', 'owner'].includes(String(event.sender?.role || ''));
+        const res = this.polls.closePoll(event.group_id, userId, isAdmin);
+        await this.sendGroupNotice(event.group_id, res.text);
+        return;
+      }
+
+      if (parsed.type === 'pick') {
+        if (settings.gamesEnabled === false) { await this.sendReply(event, '「/帮我选」已在后台关闭'); return; }
+        if (parsed.error) throw new Error(parsed.error);
+        const options = parseDecisionOptions(parsed.options?.length ? parsed.options : parsed.raw);
+        const res = pickDecision(options);
+        await this.sendReply(event, `${res.text}\n候选项：${res.options.join(' / ')}`);
         return;
       }
 
@@ -296,8 +376,8 @@ export class FunCommands {
       }
 
       if (parsed.type === 'quote_del') {
-        if (!settings.quotesEnabled) return;
-        if (!isGroup) return;
+        if (!settings.quotesEnabled) { await this.sendReply(event, '群聊语录功能已在后台关闭'); return; }
+        if (!isGroup) { await this.sendReply(event, '「/删语录」仅支持在群聊中使用哦'); return; }
         const qid = parsed.arg.trim();
         if (!qid) throw new Error('请指定语录编号，例如：/删语录 abc123');
         const list = this.funService.store.listQuotes({ groupId: event.group_id, limit: 100 });
@@ -483,7 +563,8 @@ export class FunCommands {
       }
 
       if (parsed.type === 'undercover_vote') {
-        if (!settings.gamesEnabled || !isGroup) return;
+        if (!settings.gamesEnabled) { await this.sendReply(event, '桌游功能已在后台关闭'); return; }
+        if (!isGroup) { await this.sendReply(event, '「/投票」仅支持在群聊「谁是卧底」对局中使用'); return; }
         const targetId = parsed.mentionedQq || (/^\d{5,20}$/.test(parsed.arg.trim()) ? parsed.arg.trim() : '');
         if (!targetId) { await this.sendReply(event, '请 @ 要投票的玩家，例如：/投票 @张三'); return; }
         const res = this.undercover.castVote(event.group_id, userId, targetId);
@@ -511,12 +592,14 @@ export class FunCommands {
         }
       }
     } catch (error) {
-      await this.sendReply(event, error.message || '执行失败');
+      if (error?.qqSessionInvalid || onebotFailureInfo(error).kind === 'auth') throw error;
+      await this.sendReply(event, error.message || '执行失败').catch(() => {});
     }
   }
 
   close() {
     this.closed = true;
+    this.helpImage?.cancel?.();
     this.funService?.store?.close?.();
   }
 }

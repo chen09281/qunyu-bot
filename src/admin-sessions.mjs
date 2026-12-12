@@ -47,6 +47,24 @@ export class AdminSessions {
     return false;
   }
   delete(id) { this.db.prepare('DELETE FROM admin_sessions WHERE digest = ?').run(digest(id)); }
+  /**
+   * 统计主账户当前未过期的登录会话数量与最近签发时间。
+   */
+  activeStats(admin) {
+    if (!admin?.username || !admin?.salt || !admin?.hash) return { activeSessions: 0, lastLoginAt: 0 };
+    const row = this.db.prepare('SELECT count(*) AS count, COALESCE(MAX(created_at), 0) AS last_login_at FROM admin_sessions WHERE expires_at > ? AND credential_hash = ?')
+      .get(this.now(), credentials(admin));
+    return { activeSessions: Number(row?.count || 0), lastLoginAt: Number(row?.last_login_at || 0) };
+  }
+  /**
+   * 撤销除当前会话外的所有主账户登录会话，并返回撤销数量。
+   */
+  revokeOthers(currentId) {
+    if (typeof currentId !== 'string' || !/^[a-f0-9]{64}$/.test(currentId)) {
+      return this.db.prepare('DELETE FROM admin_sessions').run().changes;
+    }
+    return this.db.prepare('DELETE FROM admin_sessions WHERE digest <> ?').run(digest(currentId)).changes;
+  }
   clear() { this.db.exec('DELETE FROM admin_sessions'); }
   close() { if (!this.closed) { this.closed = true; this.db.close(); } }
 }

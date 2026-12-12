@@ -1,10 +1,20 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, lstatSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, lstatSync, writeFileSync } from 'node:fs';
 import { join, resolve, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { atomicWriteJson, quarantineCorruptFile } from './security.mjs';
 
-import { musicTracks, musicArtists, musicCatalog, musicRequest as matchMusicRequest, normalizeMusic as normalize, fullMusicRequested } from './music-catalog.mjs';
+import {
+  musicTracks,
+  musicArtists,
+  musicCatalog,
+  musicRequest as matchMusicRequest,
+  normalizeMusic as normalize,
+  fullMusicRequested,
+  hasMusicPlayAction,
+  hasNegatedMusicAction,
+  findMatchingMusicTrack
+} from './music-catalog.mjs';
 export { musicCatalog, musicRequest } from './music-catalog.mjs';
 export function musicCatalogText() { return `飞行雪绒相关歌曲：\n${musicCatalog.map((title, index) => `${index + 1}. ${title}`).join('\n')}\n\n@机器人“播放／演奏／来一首 歌曲名”点歌；“播放飞行雪绒的歌”随机选曲。默认播放约 30 秒高潮片段，未标注高潮时播放试听片段；说“播放完整版 歌曲名”可请求整首。优先本地音源，没有本地音源时尝试在线音源。`; }
 const fail = text => new Error(text);
@@ -33,6 +43,13 @@ export class MusicService {
       }
     }
     for (const dir of [this.mediaDir, this.dir, resolve(dataDir, 'music'), this.tracksDir]) { mkdirSync(dir, { recursive: true, mode: 0o700 }); if (lstatSync(dir).isSymbolicLink()) throw fail('音乐目录不能是符号链接'); }
+    try {
+      for (const name of readdirSync(this.dir)) {
+        if (!/^voice-/.test(name)) continue;
+        const target = join(this.dir, name);
+        try { if (Date.now() - statSync(target).mtimeMs > 3600000) rmSync(target, { recursive: true, force: true }); } catch {}
+      }
+    } catch {}
   }
   allTracks() { return [...musicTracks, ...this.customTracks]; }
   saveCustom() {
@@ -61,9 +78,9 @@ export class MusicService {
     const base = matchMusicRequest(prompt);
     if (base) return base;
     const text = normalize(prompt);
-    if (!/播放|演奏|点播|放一下|放一首|放首|放个|来一首|来首|听一下|听听|想听|我要听|听一首|唱一首|唱首|唱一下|唱唱|放/.test(text)) return null;
-    const found = this.customTracks.find(track => [track.title, ...track.aliases].some(name => text.includes(normalize(name))));
-    return found && !/(?:不要|别|不想|停止|取消|不用|不需要)(?:再|继续)?(?:播放|演奏|点播|放|来|听|唱)/.test(text) ? { type: 'song', title: found.title, ...(fullMusicRequested(prompt) ? { full: true } : {}) } : null;
+    if (!hasMusicPlayAction(text)) return null;
+    const found = findMatchingMusicTrack(text, this.customTracks);
+    return found && !hasNegatedMusicAction(text) ? { type: 'song', title: found.title, ...(fullMusicRequested(prompt) ? { full: true } : {}) } : null;
   }
   catalogText() {
     const custom = this.customTracks.length ? `\n\n自定义歌曲：\n${this.customTracks.map((track, index) => `${index + 1}. ${track.title}`).join('\n')}` : '';

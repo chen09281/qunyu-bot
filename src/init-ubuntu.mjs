@@ -31,7 +31,8 @@ export function repairDataPermissions(dataDir, uid, gid) {
   const managed = ['config.json', 'admin.json', 'initial-password.txt', 'config.before-napcat.json',
     'conversations.sqlite', 'conversations.sqlite-wal', 'conversations.sqlite-shm',
     'config.json.tmp', 'admin.json.tmp', 'config.before-napcat.json.tmp',
-    'media', 'link-cookies', 'link-cookie-jobs', 'checkin', 'checkin/key', 'checkin/accounts.enc', 'napcat', 'napcat/config', 'napcat/qq', 'napcat/plugins'];
+    'media', 'link-cookies', 'link-cookie-jobs', 'checkin', 'checkin/key', 'checkin/accounts.enc',
+    'napcat', 'napcat/config', 'napcat/qq', 'napcat/plugins', 'napcat/machine-id', 'napcat/machine-id.tmp'];
   for (const relative of managed) {
     const path = join(dataDir, relative);
     let stat;
@@ -41,21 +42,33 @@ export function repairDataPermissions(dataDir, uid, gid) {
   const configDir = join(dataDir, 'napcat/config');
   if (existsSync(configDir)) {
     for (const name of readdirSync(configDir)) {
-      if ((/^webui\.json(?:\.tmp)?$/.test(name) || /^onebot11(?:_\d+)?\.json(?:\.tmp)?$/.test(name)) && lstatSync(join(configDir, name)).isSymbolicLink()) {
+      if ((/^webui\.json(?:\.tmp)?$/.test(name) || /^(?:onebot11|napcat)(?:_\d+)?\.json(?:\.tmp)?$/.test(name)) && lstatSync(join(configDir, name)).isSymbolicLink()) {
         throw new Error(`NapCat 配置不能是符号链接：${name}`);
       }
     }
   }
-  const walk = path => {
-    const stat = lstatSync(path);
-    if (stat.uid !== uid || stat.gid !== gid) lchownSync(path, uid, gid);
-    if (stat.isDirectory()) for (const name of readdirSync(path)) walk(join(path, name));
+  const walk = (path, isRoot = false) => {
+    let stat;
+    try { stat = lstatSync(path); }
+    catch (error) { if (!isRoot && error.code === 'ENOENT') return; throw error; }
+    if (stat.uid !== uid || stat.gid !== gid) {
+      try { lchownSync(path, uid, gid); }
+      catch (error) { if (!isRoot && error.code === 'ENOENT') return; throw error; }
+    }
+    if (stat.isDirectory()) {
+      let names;
+      try { names = readdirSync(path); }
+      catch (error) { if (!isRoot && error.code === 'ENOENT') return; throw error; }
+      for (const name of names) walk(join(path, name), false);
+    }
   };
-  walk(dataDir);
+  walk(dataDir, true);
   chmodSync(dataDir, 0o700);
   for (const name of ['config.json', 'admin.json', 'initial-password.txt', 'config.before-napcat.json', 'conversations.sqlite', 'conversations.sqlite-wal', 'conversations.sqlite-shm']) {
     if (existsSync(join(dataDir, name))) chmodSync(join(dataDir, name), 0o600);
   }
+  const machineIdPath = join(dataDir, 'napcat', 'machine-id');
+  if (existsSync(machineIdPath) && !lstatSync(machineIdPath).isDirectory()) chmodSync(machineIdPath, 0o644);
 }
 
 export async function initializeUbuntu({ dataDir = process.env.DATA_DIR || '/app/data', uid = process.env.UBUNTU_UID || '1000',

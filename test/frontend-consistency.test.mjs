@@ -6,7 +6,9 @@ import { useConsole } from '../frontend/src/composables/useConsole.js';
 
 async function setup(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let c; await renderToString(createSSRApp({ setup() { c = useConsole(); return () => null; } })); return c;
+  let c; await renderToString(createSSRApp({ setup() { c = useConsole(); return () => null; } }));
+  c.state.role = 'owner';
+  return c;
 }
 const group = id => ({ id, ds: true, video: true, scheduledChat: true });
 const entry = id => ({ id, name: `来源 ${id}`, type: 'github', source: `owner/${id}`, groups: ['10001'], enabled: true, include: '', exclude: '', crossPlatformMatch: true });
@@ -165,7 +167,21 @@ test('QQ 连接退出登录先经危险确认，确认后更新为待扫码状�
     calls.push({ url, method: options.method || 'GET' });
     return Response.json({ checkedAt: Date.now(), webui: { authenticated: true }, onebot: { reachable: true }, account: { userId: '', nickname: '' }, qq: { state: 'waiting_scan', label: '等待扫码', detail: '使用手机 QQ 扫码，并在手机上确认登录' } });
   });
-  let pending = c.logoutNapcat();
+  let pending = c.restartNapcat();
+  assert.equal(c.state.confirmation.title, '重启 NapCat 登录服务？');
+  c.resolveConfirmation(false);
+  await pending;
+  assert.equal(calls.length, 0);
+
+  pending = c.restartNapcat();
+  c.resolveConfirmation(true);
+  await pending;
+  assert.deepEqual(calls, [{ url: '/api/napcat/restart', method: 'POST' }]);
+  assert.match(c.state.toast.message, /已重启 NapCat 登录服务/);
+  calls.length = 0;
+  c.state.napcat = { qq: { state: 'online', label: 'QQ 在线', detail: 'QQ 已登录' }, webui: { authenticated: true }, onebot: { reachable: true }, account: { userId: '10001', nickname: '测试号' } };
+
+  pending = c.logoutNapcat();
   assert.equal(c.state.confirmation.title, '退出当前 QQ 登录？');
   assert.match(c.state.confirmation.description, /测试号（QQ 10001）/);
   c.resolveConfirmation(false);
@@ -188,7 +204,7 @@ test('QQ 连接退出登录先经危险确认，确认后更新为待扫码状�
     const app = createSSRApp(NapcatPanel);
     app.provide(consoleKey, {
       state: { config: { napcatTokenConfigured: true }, napcat, busy: {}, qrcode: null, qrError: '', totpCode: '' },
-      refreshNapcat() {}, connectNapcat() {}, getQrcode() {}, logoutNapcat() {}
+      refreshNapcat() {}, connectNapcat() {}, getQrcode() {}, restartNapcat() {}, logoutNapcat() {}
     });
     return renderToString(app);
   };
@@ -197,5 +213,223 @@ test('QQ 连接退出登录先经危险确认，确认后更新为待扫码状�
   assert.match(onlineHtml, /退出 QQ 登录/);
   const offlineHtml = await renderPanel({ qq: { state: 'waiting_scan', label: '等待扫码' }, webui: { authenticated: true }, onebot: { reachable: true }, account: {} });
   assert.doesNotMatch(offlineHtml, /id="napcat-qq-logout"/);
+  assert.match(offlineHtml, /id="napcat-qq-restart"/);
   assert.match(offlineHtml, /获取二维码/);
+  const initHtml = await renderPanel({ qq: { state: 'initializing', stalled: true, label: '登录服务未就绪（已超时）' }, webui: { authenticated: true }, onebot: { reachable: false }, account: {} });
+  assert.match(initHtml, /id="napcat-qq-restart"/);
+  assert.match(initHtml, /id="napcat-qq-logout"/);
+  const expiredHtml = await renderPanel({ qq: { state: 'offline', sessionExpired: true, label: 'QQ 登录凭据已失效' }, webui: { authenticated: true }, onebot: { reachable: true }, account: { userId: '10001', nickname: '测试号' } });
+  assert.match(expiredHtml, /id="napcat-qq-logout"/);
+  assert.match(expiredHtml, /QQ 登录凭据已失效/);
+  assert.doesNotMatch(expiredHtml, /获取二维码/);
+  const sendFault = { state: 'offline', sessionExpired: true, sessionReason: 'network', label: 'QQ 发送故障待验证' };
+  const verifyingHtml = await renderPanel({ qq: sendFault, onebot: { reachable: true, online: true } });
+  assert.match(verifyingHtml, /等待发送验证/);
+  assert.doesNotMatch(verifyingHtml, /id="napcat-qq-logout"|获取二维码/);
+  const confirmedOfflineHtml = await renderPanel({ qq: { ...sendFault, confirmedOffline: true }, onebot: { reachable: true, online: false } });
+  assert.match(confirmedOfflineHtml, /获取二维码/);
+});
+
+test('前端控制台对齐 busy 键、世界赛面包屑、抖音取消扫码与订阅/健康探测展示并中断预览请求', async t => {
+  const c = await setup(t);
+  c.state.authenticated = true;
+  let aborted = false;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => new Promise((_resolve, reject) => {
+    options.signal?.addEventListener('abort', () => {
+      aborted = true;
+      reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    }, { once: true });
+  }));
+  c.state.subscriptions = { entries: [entry('sub1')], settings: { enabled: true } };
+  const previewPending = c.subscriptionAction('sub1', 'preview');
+  assert.equal(c.state.subscriptionPreview.loading, true);
+  c.closeSubscriptionPreview();
+  await previewPending;
+  assert.equal(aborted, true);
+  assert.equal(c.state.subscriptionPreview, null);
+  assert.equal(c.state.busy.subscriptionAction, false);
+
+  const { createServer } = await import('vite'), vite = await createServer({ appType: 'custom', logLevel: 'silent', server: { middlewareMode: true } });
+  t.after(() => vite.close());
+  const { consoleKey } = await vite.ssrLoadModule('/src/composables/useConsole.js');
+  const { default: DouyinLoginPanel } = await vite.ssrLoadModule('/src/components/DouyinLoginPanel.vue');
+  const { default: GameCalendarPanel } = await vite.ssrLoadModule('/src/components/GameCalendarPanel.vue');
+  const { default: HealthCenterPanel } = await vite.ssrLoadModule('/src/components/HealthCenterPanel.vue');
+  const { default: SubscriptionsPanel } = await vite.ssrLoadModule('/src/components/SubscriptionsPanel.vue');
+  const { default: HealthPlannerPanel } = await vite.ssrLoadModule('/src/components/HealthPlannerPanel.vue');
+
+  // DouyinLoginPanel 在 busy.douyin=true 且处于等待扫码时仍允许点击“取消扫码”
+  const douyinApp = createSSRApp(DouyinLoginPanel);
+  douyinApp.provide(consoleKey, {
+    state: { busy: { douyin: true, douyinCancel: false }, douyin: { state: 'none', browserAvailable: true }, douyinQr: { state: 'waiting_scan', image: 'data:image/png;base64,AA' }, douyinError: '', douyinVerification: null },
+    douyinRequest() {}, douyinVerificationRequest() {}
+  });
+  const douyinHtml = await renderToString(douyinApp);
+  assert.match(douyinHtml, /取消扫码<\/button>/);
+  assert.doesNotMatch(douyinHtml, /disabled[^>]*>取消扫码/);
+
+  // HealthCenterPanel 存在 error 状态时不因 probe.ok=true 而遮盖“异常”
+  const healthApp = createSSRApp(HealthCenterPanel);
+  healthApp.provide(consoleKey, {
+    state: {
+      config: { enabled: true, emailAlertsEnabled: false, smtpPasswordConfigured: false },
+      health: {
+        state: 'error',
+        summary: { abnormal: 1, warnings: 0, pending: 0 },
+        channels: [],
+        parser: { available: true, detail: '正常' },
+        email: { activeIncidents: 0, lastAlertError: '' },
+        sources: [{ id: 's1', name: 'B站来源', type: 'bilibili', state: 'error', lastError: '抓取失败', lastFallbacks: [], probe: { ok: true, checkedAt: '2026-11-18T00:00:00Z', itemCount: 5 }, groups: [] }]
+      },
+      busy: {}, healthEmail: {}, healthEmailResult: ''
+    },
+    probeSubscription() {}, saveHealthEmail() {}, testHealthEmail() {}, navigate() {}
+  });
+  const healthHtml = await renderToString(healthApp);
+  assert.match(healthHtml, /异常/);
+  assert.doesNotMatch(healthHtml, /最近探测正常/);
+
+  // HealthPlannerPanel 展示 4 个快捷指令（3 个写回 + 1 个每日 12:00 Apple Watch 上传），GameCalendarPanel 绑定 gameCalendarSettings/gameCalendarEdit
+  const { readFileSync } = await import('node:fs');
+  const appVueSrc = readFileSync(new URL('../frontend/src/App.vue', import.meta.url), 'utf8');
+  assert.match(appVueSrc, /worlds:\s*'世界赛实时解说'/);
+  const gcpSrc = readFileSync(new URL('../frontend/src/components/GameCalendarPanel.vue', import.meta.url), 'utf8');
+  assert.match(gcpSrc, /busy\.gameCalendarSettings/);
+  assert.match(gcpSrc, /busy\.gameCalendarEdit/);
+  const hpSrc = readFileSync(new URL('../frontend/src/components/HealthPlannerPanel.vue', import.meta.url), 'utf8');
+  assert.match(hpSrc, /4 个 iPhone 快捷指令文件/);
+  assert.match(hpSrc, /4 个已签名/);
+  assert.match(hpSrc, /\/bridge\/health\/watch-day/);
+
+  // QQSmsLogin 与 NapcatPanel 展示独立 QQ 短信验证阶段并区分管理员短信登录
+  const { default: QQSmsLogin } = await vite.ssrLoadModule('/src/components/QQSmsLogin.vue');
+  const { default: NapcatPanel } = await vite.ssrLoadModule('/src/components/NapcatPanel.vue');
+  const qqSmsConsole = {
+    state: {
+      busy: {},
+      qqSmsLoginAvailable: true,
+      qqLoginMode: 'sms',
+      napcat: { qq: { state: 'offline', label: '等待扫码' } },
+      qqSms: {
+        uin: '123456789',
+        password: '',
+        code: '',
+        ticket: '',
+        error: '',
+        status: {
+          phase: 'awaiting_sms_code',
+          detail: '请输入手机收到的验证码',
+          maskedPhone: '138****8000',
+          onebotMatched: true,
+          online: false
+        }
+      }
+    },
+    setQQLoginMode() {},
+    startQQSmsLogin() {},
+    requestQQSmsCode() {},
+    submitQQSmsCode() {},
+    submitQQSmsTicket() {},
+    cancelQQSmsLogin() {},
+    refreshQQSmsStatus() {}
+  };
+  const qqSmsApp = createSSRApp(QQSmsLogin);
+  qqSmsApp.provide(consoleKey, qqSmsConsole);
+  const qqSmsHtml = await renderToString(qqSmsApp);
+  assert.match(qqSmsHtml, /提交短信验证码/);
+  assert.match(qqSmsHtml, /138\*\*\*\*8000/);
+  assert.match(qqSmsHtml, /不是管理控制台短信登录/);
+  assert.match(qqSmsHtml, /go-cqhttp/);
+
+  const napcatApp = createSSRApp(NapcatPanel);
+  napcatApp.provide(consoleKey, qqSmsConsole);
+  const napcatHtml = await renderToString(napcatApp);
+  assert.match(napcatHtml, /等待短信验证码/);
+  assert.match(napcatHtml, /QQ密码 \+ 短信验证/);
+
+  const quickLoginApp = createSSRApp(NapcatPanel);
+  quickLoginApp.provide(consoleKey, {
+    state: {
+      busy: {},
+      config: { napcatTokenConfigured: true },
+      qqSmsLoginAvailable: false,
+      qqLoginMode: 'qrcode',
+      napcat: { qq: { state: 'offline', label: '等待扫码' }, webui: { authenticated: true }, onebot: {}, account: {} },
+      napcatQuickAccounts: [{ uin: '123456789', nickname: '授信测试号' }],
+      napcatQuickError: '',
+      qqSms: { status: null }
+    },
+    getQrcode() {}, restartNapcat() {}, logoutNapcat() {}, quickLoginNapcat() {}, refreshNapcat() {}
+  });
+  const quickLoginHtml = await renderToString(quickLoginApp);
+  assert.match(quickLoginHtml, /已授信账号快速登录/);
+  assert.match(quickLoginHtml, /授信测试号/);
+  assert.match(quickLoginHtml, /快速登录/);
+  assert.match(quickLoginHtml, /ubuntu\.sh qq-gui-auth/);
+
+  void GameCalendarPanel; void SubscriptionsPanel; void HealthPlannerPanel;
+});
+
+test('娱乐/健康/世界赛插件保存期间拦截迟到轮询响应，PluginsPanel 展示分类筛选与启用高亮', async t => {
+  const c = await setup(t);
+  c.state.authenticated = true;
+
+  let finishFunSave, finishFunLoad;
+  c.state.fun = { settings: { enabled: false }, quotesCount: 0 };
+  c.state.funSettings = { enabled: false };
+  c.state.healthPlanner = { settings: { enabled: false, pushSlots: {} }, stats: {} };
+  c.state.healthPlannerSettings = { enabled: false, pushSlots: {} };
+  c.state.worldsCommentary = { settings: { enabled: false, adminQqs: [] }, sessions: [], overview: {} };
+  c.state.worldsCommentarySettings = { enabled: false, adminQqs: [] };
+
+  t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
+    if (url === '/api/fun' && options.method === 'PUT') return new Promise(r => { finishFunSave = r; });
+    if (url === '/api/fun') return new Promise(r => { finishFunLoad = r; });
+    if (url === '/api/health-planner' && options.method === 'PUT') {
+      return Response.json({ settings: { enabled: true, pushSlots: {} }, stats: {} });
+    }
+    if (url === '/api/worlds-commentary' && options.method === 'PUT') {
+      return Response.json({ settings: { enabled: true, adminQqs: [] }, sessions: [], overview: {} });
+    }
+    return Response.json({});
+  });
+
+  const savingFun = c.saveFunSettings(true);
+  const staleFunPoll = c.loadFun();
+  finishFunSave(Response.json({ settings: { enabled: true }, quotesCount: 0 }));
+  await savingFun;
+  finishFunLoad(Response.json({ settings: { enabled: false }, quotesCount: 0 }));
+  await staleFunPoll;
+  assert.equal(c.state.fun.settings.enabled, true, '迟到的轮询不能覆盖已保存的启用状态');
+
+  await c.saveHealthPlannerSettings(true);
+  assert.equal(c.state.healthPlanner.settings.enabled, true);
+  await c.saveWorldsCommentarySettings(true);
+  assert.equal(c.state.worldsCommentary.settings.enabled, true);
+
+  const { createServer } = await import('vite'), vite = await createServer({ appType: 'custom', logLevel: 'silent', server: { middlewareMode: true } });
+  t.after(() => vite.close());
+  const { default: PluginsPanel } = await vite.ssrLoadModule('/src/components/PluginsPanel.vue');
+  const { default: WorkspaceIcon } = await vite.ssrLoadModule('/src/components/WorkspaceIcon.vue');
+  const { consoleKey } = await vite.ssrLoadModule('/src/composables/useConsole.js');
+  const app = createSSRApp(PluginsPanel);
+  app.provide(consoleKey, {
+    state: {
+      config: { enabled: true, musicEnabled: true, linkParsingEnabled: false, proactiveChatEnabled: true, personaMode: 'tavern' },
+      checkin: { settings: { enabled: true, time: '09:05' } },
+      subscriptions: { settings: { enabled: true }, entries: [] },
+      gameCalendar: { settings: { enabled: false }, summary: {} },
+      fun: { settings: { enabled: true }, quotesCount: 0 },
+      healthPlanner: { settings: { enabled: true }, stats: {} },
+      worldsCommentary: { settings: { enabled: false }, stats: {} },
+      busy: {},
+      pluginDetail: ''
+    },
+    navigate() {}
+  });
+  app.component('WorkspaceIcon', WorkspaceIcon);
+  const html = await renderToString(app);
+  assert.match(html, /aria-label="插件分类筛选"/);
+  assert.match(html, /酒馆角色扮演/);
+  assert.match(html, /(?:plugin-card enabled|enabled plugin-card)/);
 });

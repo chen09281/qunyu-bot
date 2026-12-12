@@ -185,10 +185,18 @@ export class BilibiliSession {
       return { qr: this.qrPublic(), status: this.status() };
     });
   }
+  scheduleEarlyCheck(delayMs = 30000) {
+    if (this.closed || !this.cookies.info('bilibili').configured) return;
+    const target = this.now() + delayMs;
+    if (!this.data.nextCheckAt || this.data.nextCheckAt > target) this.save({ nextCheckAt: target });
+    this.schedule();
+  }
   async confirm(version) {
     const { body } = await this.call('confirm/refresh', { version, form: { csrf: csrf(this.data.cookieContent), refresh_token: this.data.pendingConfirm } });
-    if (body.code !== 0) throw new Error('续期已保存，确认请求失败，将稍后重试');
-    this.save({ pendingConfirm: '' });
+    if (body.code !== 0) {
+      throw Object.assign(new Error('续期已保存，确认请求失败，将稍后重试'), { bilibiliCode: typeof body.code === 'number' ? body.code : null });
+    }
+    this.save({ pendingConfirm: '', confirmFailures: 0 });
   }
   async check() {
     return this.exclusive(async version => {
@@ -199,13 +207,28 @@ export class BilibiliSession {
           else { this.importCookie(current); return this.status(); }
         }
         if (!current) { this.save({ state: 'unconfigured', detail: '请先扫码登录。', lastCheckedAt: this.now(), nextCheckAt: this.now() + interval }); return this.status(); }
-        if (this.data.pendingConfirm) await this.confirm(version);
+        let confirmError = null;
+        if (this.data.pendingConfirm) {
+          try { await this.confirm(version); }
+          catch (error) {
+            this.active(version);
+            confirmError = error;
+            const nextConfirmFailures = (this.data.confirmFailures || 0) + 1;
+            const permanent = typeof error.bilibiliCode === 'number' || nextConfirmFailures >= 3;
+            if (!permanent) {
+              this.save({ confirmFailures: nextConfirmFailures });
+              throw error;
+            }
+            // Fall through to verify the new Cookie directly so confirm rejections cannot deadlock indefinitely.
+            this.save({ pendingConfirm: '', confirmFailures: 0 });
+          }
+        }
         const { body } = await this.call('cookie/info?csrf=' + encodeURIComponent(csrf(current)), { version });
         if (body.code === -101) {
-          this.save({ state: 'expired', detail: 'B 站登录已失效，请重新扫码；失效的 Cookie 无法仅靠定时任务恢复。', lastCheckedAt: this.now(), nextCheckAt: this.now() + interval });
+          this.save({ pendingConfirm: '', confirmFailures: 0, state: 'expired', detail: 'B 站登录已失效，请重新扫码；失效的 Cookie 无法仅靠定时任务恢复。', lastCheckedAt: this.now(), nextCheckAt: this.now() + interval });
           this.log('warn', 'B 站登录已失效，需要重新扫码'); return this.status();
         }
-        if (body.code !== 0 || typeof body.data?.refresh !== 'boolean') throw new Error('B 站登录检查暂时失败，原登录数据已保留');
+        if (body.code !== 0 || typeof body.data?.refresh !== 'boolean') throw confirmError || new Error('B 站登录检查暂时失败，原登录数据已保留');
         if (!this.data.refreshToken) {
           this.save({ state: 'needs_scan', detail: '当前 Cookie 有效，但未保存刷新令牌；请扫码一次以启用自动续期。', lastCheckedAt: this.now(), nextCheckAt: this.now() + interval }); return this.status();
         }
@@ -221,7 +244,7 @@ export class BilibiliSession {
           if (updated.code !== 0 || updated.data?.status !== 0 || !tokenValid(updated.data?.refresh_token)) throw new Error('B 站续期被拒绝，请重新扫码登录');
           const text = applyCookies(current, cookies, passport);
           if (!cookies.some(line => /^SESSDATA=/i.test(line)) || !csrf(text)) throw new Error('B 站续期返回不完整，请重新扫码');
-          this.commit(text, updated.data.refresh_token, { pendingConfirm: oldToken, state: 'confirm_pending', lastRefreshedAt: this.now() });
+          this.commit(text, updated.data.refresh_token, { pendingConfirm: oldToken, confirmFailures: 0, state: 'confirm_pending', lastRefreshedAt: this.now() });
           // Persist the new credentials BEFORE invalidating the previous refresh token.
           await this.confirm(version);
           this.save({ state: 'refreshed', detail: 'B 站登录态已自动续期，新解析任务会使用新 Cookie。' });

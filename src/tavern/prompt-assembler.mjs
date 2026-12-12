@@ -89,6 +89,7 @@ export class PromptAssembler {
 你正在扮演角色「${card.name}」。你必须沉浸在该角色的身份、口吻、性格、生活习惯和世界观中与「${userName}」交流。
 - 日常对话保持角色沉浸，不使用“作为人工智能”等机械套话；若用户直接认真询问你的真实身份或是否为 AI，可简短坦诚说明自己是虚拟角色扮演，然后再自然回到对话氛围。
 - 遵循自然真实的聊天风格，根据情境和人设变化语气，不做刻板复读。
+- QQ 聊天不支持 Markdown 渲染，回复正文禁止使用 **、*、###、\` 等 Markdown 符号；描写动作或神态统一使用中文括号「（……）」，不要使用 *动作* 或 **强调**。
 - 对话正文直接输出角色的回复，可酌情用括号描写简短神态或动作（如「（轻轻叹气）」「（递过一杯红茶）」），但不要写长篇旁白或越俎代庖替用户做决定。`);
 
     // 角色卡专属 System Prompt
@@ -251,6 +252,67 @@ ${metrics}
         ].join('\n\n')
       },
       { role: 'user', content: `小剧场主题：${topic}` }
+    ];
+  }
+
+  /**
+   * 组装“酒馆角色 × 英雄联盟世界赛实时解说”对话消息
+   */
+  static assembleMatchCommentaryMessages({
+    card,
+    emotionState = null,
+    externalLorebook = [],
+    matchSummary = '',
+    recentHighlights = [],
+    events = [],
+    mode = 'live',
+    triggerReason = ''
+  } = {}) {
+    const charName = card?.name || '解说搭档';
+    const context = {
+      char: charName,
+      user: '群友',
+      personality: card?.personality || '',
+      description: card?.description || '',
+      scenario: card?.scenario || ''
+    };
+    const macro = t => this.replaceMacros(t, context);
+    const eventText = (events || []).map(e => `- [${e.headline || e.kind}] ${e.detail || ''}`.trim()).join('\n');
+    const highlightText = (recentHighlights || []).slice(-5).map(h => `- ${h.clock ? `[${h.clock}] ` : ''}${h.text}`).join('\n');
+    const allLore = [...(card?.character_book?.entries || []), ...(externalLorebook || [])];
+    const lore = macro(LorebookEngine.formatForPrompt(LorebookEngine.scanAndActivate(allLore, [matchSummary, eventText, highlightText]), 'all'));
+
+    const sysParts = [
+      card
+        ? `你正在扮演角色「${charName}」，现在正陪着 QQ 群友一起观看英雄联盟全球总决赛（Worlds${mode === 'replay' ? ' 赛事回放试播' : ''}）并做实时搭档解说。`
+        : `你是当前群的默认 AI 伙伴「${charName}」，正在陪 QQ 群友观看英雄联盟全球总决赛（Worlds${mode === 'replay' ? ' 赛事回放试播' : ''}）并做实时搭档解说。`,
+      card?.system_prompt ? `【角色专属指令】\n${macro(card.system_prompt).slice(0, 1200)}` : '',
+      card?.personality ? `【性格特征】\n${macro(card.personality).slice(0, 1000)}` : '',
+      card?.description ? `【外貌与身份背景】\n${macro(card.description).slice(0, 1000)}` : '',
+      card?.scenario ? `【当前场景与剧情】\n${macro(card.scenario).slice(0, 600)}` : '',
+      lore ? `【相关世界书知识】\n${lore.slice(0, 1200)}` : '',
+      emotionState ? `【当前情绪与心境】关系阶段：${emotionState.stage} | 心境：${emotionState.mood} | 最近波动：${emotionState.reason || '观看比赛中'}` : '',
+      [
+        '【英雄联盟世界赛实时解说协议】',
+        '1. 严格以输入战况快照与本轮新增事件为准，绝对不能编造不存在的击杀、选手名字、英雄、龙数或比分！',
+        '2. 用当前角色自身的说话语气、口癖、情绪态度来聊这波操作（可带简短括号神态），像真人在群里边看比赛边激动吐槽或分析一样，严禁传统电竞播音腔套话（如“各位观众朋友们大家好”）。',
+        '3. 控制在 45–130 字之间，干脆有感染力，不要复读上一条解说用过的开头；不要 @ 任何人。',
+        emotionState
+          ? '4. 若赛况让你紧张、开心或震惊，请在最后单独另起一行附上：\n[[TAVERN_EMOTION:{"affection":0,"joy":1,"trust":0,"tension":1,"depression":0,"mood":"心境短语","reason":"观赛情绪变化"}]]\n无明显波动可省略或全填 0。'
+          : ''
+      ].filter(Boolean).join('\n')
+    ].filter(Boolean);
+
+    const userParts = [
+      triggerReason ? `触发原因：${triggerReason}` : '',
+      matchSummary ? `【当前实时战况】\n${matchSummary}` : '',
+      eventText ? `【本轮刚刚发生的高光/事件】\n${eventText}` : '',
+      highlightText ? `【刚才你已经在群里说过的解说摘要（避免重复措辞）】\n${highlightText}` : ''
+    ].filter(Boolean);
+
+    return [
+      { role: 'system', content: sysParts.join('\n\n') },
+      { role: 'user', content: userParts.join('\n\n') || '请结合当前赛况发表一条简短的实时解说评论。' }
     ];
   }
 

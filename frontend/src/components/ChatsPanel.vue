@@ -31,6 +31,16 @@ const isPrivate = item => item?.groupId === 'private';
 const typeClass = item => isPrivate(item) ? 'private-chat' : 'group-chat';
 const title = item => isPrivate(item) ? item.userName || item.userId : `群 ${item.groupId}`;
 const author = turn => turn.userName || turn.userId;
+const searchMode = computed({
+  get: () => c.state.chatMessageSearch?.mode === 'messages' ? 'messages' : 'sessions',
+  set: value => { c.state.chatMessageSearch.mode = value; }
+});
+const msgStatus = { sent: '已发送', failed: '失败', cancelled: '已取消' };
+const snippet = value => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+async function openSearchResult(item) {
+  mobileChatOpen.value = true;
+  await c.openSearchResultSession(item);
+}
 watch(() => [c.state.conversationId, timeline.value.at(-1)?.key, timeline.value.at(-1)?.at, timeline.value.at(-1)?.turn.status], async (value, old) => {
   const panel = messages.value;
   const shouldScroll = value[0] !== old?.[0] || !panel || panel.scrollHeight - panel.scrollTop - panel.clientHeight < 120;
@@ -48,6 +58,11 @@ async function older() {
     <div class="page-heading"><div><span class="eyebrow">EVERY CONVERSATION MATTERS</span><h1>记得上一次，也接住下一句<span class="title-dot">.</span></h1><p class="muted">同一群的对话汇总在一个窗口，私聊按好友查看。时间统一显示为北京时间，记录重启后仍保留。</p></div></div>
     <div class="card chats-layout" :class="{ 'mobile-chat-open': mobileChatOpen }">
       <aside class="chat-sidebar" aria-label="群聊与私聊列表">
+        <div class="search-mode-tabs" role="tablist" aria-label="查找方式">
+          <button type="button" role="tab" :aria-selected="searchMode === 'sessions'" :class="{ active: searchMode === 'sessions' }" @click="searchMode = 'sessions'">会话列表</button>
+          <button type="button" role="tab" :aria-selected="searchMode === 'messages'" :class="{ active: searchMode === 'messages' }" @click="searchMode = 'messages'">全文搜消息</button>
+        </div>
+        <template v-if="searchMode !== 'messages'">
         <form class="chat-search" @submit.prevent="c.searchConversations()"><label for="chat-search">查找群聊或好友</label><div><input id="chat-search" v-model="c.state.chatSearch" maxlength="80" placeholder="群号、成员昵称或 QQ"><button class="secondary" type="submit">查找</button></div></form>
         <div class="chat-legend"><span class="group-chat scope-badge">群聊</span><span class="private-chat scope-badge">私聊</span><span>共 {{ c.state.conversationsTotal }} 个会话</span></div>
         <details class="chat-prune-box">
@@ -75,12 +90,45 @@ async function older() {
           <p v-if="!c.state.conversations.length" class="empty">{{ c.state.conversationListLoading ? '正在加载…' : '暂无会话，授权群内 @ 或白名单私聊后会自动创建。' }}</p>
           <button v-if="c.state.conversationsHasMore" class="text-button more-sessions" :disabled="c.state.conversationListLoading" @click="c.loadConversations(true)">加载更多会话</button>
         </div>
+        </template>
+        <template v-else>
+          <form class="msg-search-form" @submit.prevent="c.searchConversationMessages()">
+            <label for="chat-message-search">搜消息内容</label>
+            <div class="msg-search-input"><input id="chat-message-search" v-model="c.state.chatMessageSearch.query" maxlength="80" placeholder="搜提问、回复、成员名或群号"><button class="secondary" type="submit" :disabled="c.state.chatMessageSearch.loading">{{ c.state.chatMessageSearch.loading ? '搜索中…' : '搜索' }}</button></div>
+            <div class="msg-search-filters">
+              <label>范围
+                <select v-model="c.state.chatMessageSearch.scope">
+                  <option value="">全部</option>
+                  <option value="group">群聊</option>
+                  <option value="private">私聊</option>
+                </select>
+              </label>
+              <label>状态
+                <select v-model="c.state.chatMessageSearch.status">
+                  <option value="">全部状态</option>
+                  <option value="sent">已发送</option>
+                  <option value="failed">失败</option>
+                  <option value="cancelled">已取消</option>
+                </select>
+              </label>
+            </div>
+          </form>
+          <p v-if="c.state.chatMessageSearch.error" class="chat-error" role="alert">{{ c.state.chatMessageSearch.error }}</p>
+          <p class="msg-search-count">共匹配 {{ c.state.chatMessageSearch.total }} 条记录</p>
+          <div class="session-list">
+            <button v-for="(item, index) in c.state.chatMessageSearch.items" :key="item.turnId ?? item.id ?? index" class="session-item" :class="typeClass(item)" @click="openSearchResult(item)">
+              <span class="session-avatar">{{ isPrivate(item) ? (item.userName || item.userId).slice(0, 1) : '群' }}</span>
+              <span class="session-copy"><strong>{{ title(item) }}</strong><small><span class="scope-badge">{{ isPrivate(item) ? '私聊' : '群聊' }}</span> {{ item.userName || item.userId }}<template v-if="item.model"> · {{ item.model }}</template><template v-if="item.status"> · {{ msgStatus[item.status] || item.status }}</template></small><span class="msg-snippet">{{ snippet(item.prompt) }}</span><span v-if="item.reply" class="msg-snippet msg-snippet-reply">{{ snippet(item.reply) }}</span><time :datetime="chatDateTime(item.createdAt)" title="发送时间 · 北京时间">{{ chatTime(item.createdAt) }}</time></span>
+            </button>
+            <p v-if="!c.state.chatMessageSearch.items.length" class="empty">{{ c.state.chatMessageSearch.loading ? '正在搜索…' : '暂无匹配记录。' }}</p>
+          </div>
+        </template>
       </aside>
       <div class="chat-main" :class="typeClass(session)">
         <button ref="backButton" type="button" class="chat-back text-button" @click="backToList">← 返回会话列表</button>
         <template v-if="session">
           <header class="chat-header"><div><span class="scope-badge">{{ isPrivate(session) ? '私聊' : '群聊' }}</span><h2>{{ title(session) }}</h2><p>{{ isPrivate(session) ? `QQ ${session.userId}` : `${session.memberCount} 位提问者 · 全群对话` }} · 机器人 {{ session.botId }}<br>北京时间 · UTC+8</p></div>
-            <div class="topic-actions"><label v-if="!isPrivate(session)" for="chat-member">为成员开启新话题<select id="chat-member" v-model="memberId"><option v-for="member in members" :key="member.id" :value="member.id">{{ member.userName || member.userId }} · {{ member.userId }}</option></select></label><div class="topic-buttons"><button class="secondary" :disabled="c.state.busy.chatReset || !selectedMember" title="仅重置所选成员在当前会话的上下文，保留历史记录" @click="c.resetConversation(memberId)">新话题 ↗</button><button class="secondary danger-btn" type="button" :disabled="c.state.busy.chatDelete" title="彻底删除当前会话的所有历史消息" @click="c.deleteConversation(session)">删除会话</button></div></div>
+            <div class="topic-actions"><label v-if="!isPrivate(session)" for="chat-member">为成员开启新话题<select id="chat-member" v-model="memberId"><option v-for="member in members" :key="member.id" :value="member.id">{{ member.userName || member.userId }} · {{ member.userId }}</option></select></label><div class="topic-buttons"><button class="secondary" :disabled="c.state.busy.chatReset || !selectedMember" title="仅重置所选成员在当前会话的上下文，保留历史记录" @click="c.resetConversation(memberId)">新话题 ↗</button><button class="secondary" type="button" :disabled="c.state.busy.chatExport" title="导出当前会话为 Markdown 文件" @click="c.exportConversationFile(session.id, 'markdown')">导出 MD</button><button class="secondary" type="button" :disabled="c.state.busy.chatExport" title="导出当前会话为 JSON 文件" @click="c.exportConversationFile(session.id, 'json')">导出 JSON</button><button class="secondary danger-btn" type="button" :disabled="c.state.busy.chatDelete" title="彻底删除当前会话的所有历史消息" @click="c.deleteConversation(session)">删除会话</button></div></div>
           </header>
           <p v-if="c.state.chatError" class="chat-error" role="alert">{{ c.state.chatError }}</p>
           <div ref="messages" class="chat-messages" aria-label="当前会话聊天记录">
@@ -108,25 +156,39 @@ async function older() {
 .chat-search>div { display: flex; gap: 6px; align-items: stretch; margin-top: 8px; }
 .chat-search input { margin: 0; min-width: 0; font-size: 11px; }
 .chat-search button { padding: 8px 10px; white-space: nowrap; }
+.search-mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 18px 18px 0; padding: 4px; border-radius: 10px; background: #edf1f9; }
+.search-mode-tabs button { padding: 8px 6px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 11px; font-weight: 550; }
+.search-mode-tabs button.active { background: #fff; color: var(--accent, var(--green)); box-shadow: 0 1px 3px rgba(38, 56, 89, .14); }
+.msg-search-form { padding: 18px 18px 4px; display: grid; gap: 8px; }
+.msg-search-form>label { font-size: 11px; color: var(--muted); }
+.msg-search-input { display: flex; gap: 6px; align-items: stretch; }
+.msg-search-input input { margin: 0; min-width: 0; font-size: 11px; }
+.msg-search-input button { padding: 8px 10px; white-space: nowrap; }
+.msg-search-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.msg-search-filters label { display: grid; gap: 4px; font-size: 10px; color: var(--muted); margin: 0; }
+.msg-search-filters select { padding: 7px 9px; font-size: 11px; margin: 0; min-width: 0; }
+.msg-search-count { margin: 10px 18px 8px; font-size: 10px; color: var(--muted); }
+.msg-snippet { font-size: 11px; }
+.msg-snippet-reply { color: #6a7767; }
 .chat-count { margin: 4px 18px 14px; font-size: 10px; color: var(--muted); }
 .session-list { max-height: 620px; overflow: auto; padding: 0 10px 12px; }
 .session-item { width: 100%; display: flex; align-items: flex-start; gap: 11px; padding: 16px 10px; border: 0; border-radius: 10px; background: transparent; text-align: left; color: var(--ink); }
-.session-item:hover { background: #f0f5ee; }.session-item.selected { background: #e8f1e5; }
-.session-avatar { width: 34px; height: 34px; border-radius: 11px; flex-shrink: 0; background: #e1ebdc; color: var(--green); display: grid; place-items: center; font-size: 14px; }
+.session-item:hover { background: var(--accent-soft, #eef2fc); }.session-item.selected { background: var(--accent-soft, #eef2fc); }
+.session-avatar { width: 34px; height: 34px; border-radius: 11px; flex-shrink: 0; background: var(--soft); color: var(--accent, var(--green)); display: grid; place-items: center; font-size: 14px; }
 .session-copy { min-width: 0; display: flex; flex-direction: column; gap: 7px; }
 .session-copy strong { font-size: 12px; font-weight: 550; }.session-copy small { font-size: 9px; color: var(--muted); }
-.session-copy>span { font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #7e8b7b; }
+.session-copy>span { font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
 .more-sessions { width: 100%; margin: 14px 0; }.chat-main { display: flex; flex-direction: column; min-width: 0; }
 .chat-header { padding: 22px 26px; display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1px solid var(--line); }
 .chat-header h2 { font-size: 17px; }.chat-header p { font-size: 10px; margin: 8px 0 0; color: var(--muted); overflow-wrap: anywhere; }.chat-header button { white-space: nowrap; }
 .chat-messages { padding: 26px; flex: 1; min-height: 360px; height: 480px; max-height: 70vh; overflow: auto; }
 .chat-message { margin-bottom: 24px; max-width: 90%; }.user-message { margin-left: auto; }.bot-message { margin-right: auto; }
-.bubble-label { display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline; font-size: 10px; color: #7f907c; margin: 0 3px 9px; }.user-message .bubble-label { justify-content: flex-end; }.bubble-label time,.bubble-label>span { font-size: 9px; color: #9da89b; }
-.chat-bubble { padding: 15px 18px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.9; font-size: 12px; background: var(--soft); color: var(--ink); }.user-message .chat-bubble { background: #e4f0e0; border-top-right-radius: 3px; }.bot-message .chat-bubble { border-top-left-radius: 3px; }
+.bubble-label { display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline; font-size: 10px; color: var(--muted); margin: 0 3px 9px; }.user-message .bubble-label { justify-content: flex-end; }.bubble-label time,.bubble-label>span { font-size: 9px; color: var(--muted); }
+.chat-bubble { padding: 15px 18px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.9; font-size: 12px; background: var(--soft); color: var(--ink); }.user-message .chat-bubble { background: #e8effd; border-top-right-radius: 3px; }.bot-message .chat-bubble { border-top-left-radius: 3px; }
 .turn-status { display: block; margin: 8px 3px 0; font-size: 9px; color: var(--muted); line-height: 1.8; }.turn-status.failed,.chat-error { color: var(--red); }.chat-error { padding: 10px 18px; font-size: 11px; margin: 0; }
 .reply-placeholder { color: var(--muted); font-size: 12px; }.topic-separator { text-align: center; font-size: 10px; color: var(--muted); margin: 22px 0; }
-.chat-footer { border-top: 1px solid var(--line); padding: 17px 26px; font-size: 10px; color: var(--muted); line-height: 1.9; background: #fcfdfb; }
-.chat-welcome { flex: 1; display: flex; align-items: center; justify-content: center; flex-direction: column; padding: 45px; text-align: center; color: var(--muted); }.chat-welcome>span { font-size: 48px; color: #b4c9ad; margin-bottom: 20px; }.chat-welcome h2 { color: #70866a; }.chat-welcome p { font-size: 12px; margin: 16px 0; }.chat-welcome small { font-size: 10px; }
+.chat-footer { border-top: 1px solid var(--line); padding: 17px 26px; font-size: 10px; color: var(--muted); line-height: 1.9; background: #fbfcff; }
+.chat-welcome { flex: 1; display: flex; align-items: center; justify-content: center; flex-direction: column; padding: 45px; text-align: center; color: var(--muted); }.chat-welcome>span { font-size: 48px; color: #9cb2dc; margin-bottom: 20px; }.chat-welcome h2 { color: #3c5279; }.chat-welcome p { font-size: 12px; margin: 16px 0; }.chat-welcome small { font-size: 10px; }
 .older-messages { display: block; margin: 0 auto 24px; }
 .group-chat { --chat-color: #285d9f; --chat-soft: #eaf2fd; --chat-border: #ccddf3; }
 .private-chat { --chat-color: #765092; --chat-soft: #f3ecfa; --chat-border: #e0d0ee; }
@@ -168,6 +230,9 @@ async function older() {
   .session-list { max-height: min(65dvh, 620px); }
   .session-copy strong { font-size: 14px; }.session-copy small { font-size: 11px; }.session-copy>span { font-size: 12px; }
   .session-copy { flex: 1; }.chat-search input { font-size: 16px; }
+  .search-mode-tabs { margin-top: 14px; }.search-mode-tabs button { font-size: 13px; min-height: 40px; }
+  .msg-search-form { padding: 14px 18px 2px; }.msg-search-input input, .msg-search-filters select { font-size: 16px; }
+  .msg-search-count { font-size: 12px; }
   .chat-count, .chat-search label { font-size: 12px; }
   .chat-header { align-items: flex-start; gap: 10px; }
   .chat-header { flex-wrap: wrap; }.topic-actions { max-width: 100%; width: 100%; flex-direction: row; align-items: flex-end; }.topic-actions label { flex: 1; min-width: 0; }.topic-actions button { flex-shrink: 0; }.topic-actions select { font-size: 16px; }

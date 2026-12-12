@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { escapeHtml } from '../card-renderer.mjs';
 
 const CARD_CSP = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:">`;
@@ -179,50 +180,9 @@ export function buildMealPlanCardHtml({ userName = '群友', plan, appleDay = nu
 }
 
 export function buildHealthHelpHtml() {
-  const css = `
-    body{width:860px;min-height:600px;background:linear-gradient(155deg,#ecfdf5 0%,#eff6ff 100%);padding:26px;display:flex;align-items:center;justify-content:center;}
-    .wrap{width:100%;background:#ffffff;border:1px solid #d1e3dc;border-radius:24px;padding:28px 30px;display:flex;flex-direction:column;gap:18px;box-shadow:0 20px 44px rgba(15,23,42,0.08);}
-    h1{font-size:26px;color:#0f172a;}
-    p.lead{font-size:13.5px;color:#475569;margin-top:4px;line-height:1.6;}
-    .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px;}
-    .box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:16px;padding:16px 18px;display:flex;flex-direction:column;gap:8px;}
-    .box h2{font-size:15px;color:#047857;margin-bottom:2px;}
-    .row{font-size:12.5px;color:#1e293b;line-height:1.6;}
-    code{background:#e2e8f0;color:#0f172a;padding:2px 6px;border-radius:6px;font-size:12px;}
-    .foot{font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;padding-top:12px;display:flex;justify-content:space-between;}
-  `;
-  const body = `<div class="wrap">
-    <div>
-      <h1>🥗 健康饮食管家 · 使用指南</h1>
-      <p class="lead">先录入身体数据算清基础代谢，再按早 / 中 / 晚三餐拆分每日需要吃的具体食物与克重；支持拍照记一餐与 Apple 健康同步。</p>
-    </div>
-    <div class="cols">
-      <div class="box">
-        <h2>01 / 录入健康档案</h2>
-        <div class="row"><code>/健康 录入 男 26岁 175cm 72kg 减脂 中度</code><br>参数支持带单位自由顺序；目标可选「减脂 / 维持 / 增肌」，活动度可选「久坐 / 轻度 / 中度 / 高度 / 极高」，可附加「体脂20%」。</div>
-        <div class="row"><code>/健康 忌口 海鲜 牛奶</code> · 设置不吃的食材（发送「无」清空）</div>
-        <div class="row"><code>/健康 偏好 外食</code> · 可选「日常均衡 / 外食食堂 / 高蛋白 / 轻食」</div>
-        <div class="row"><code>/健康 比例 30 40 30</code> · 自定义早中晚三餐热量比例</div>
-      </div>
-      <div class="box">
-        <h2>02 / 查看方案与拍照记一餐</h2>
-        <div class="row"><code>/健康 方案</code> 或 <code>/吃什么 [早|中|晚]</code><br>生成当日早/中/晚推荐食物克重卡片。</div>
-        <div class="row"><code>/记一餐 [早|中|晚] [食物描述]</code><br>可同时<b>附带或回复食物照片</b>，AI 自动估算大卡与蛋白质，并重算剩余餐次食谱、排入 Apple 健康写入队列。</div>
-        <div class="row"><code>/健康 今日</code> / <code>/健康 撤销</code> · 查今日摄入缺口或撤销刚记错的一餐</div>
-      </div>
-      <div class="box">
-        <h2>03 / 早中晚定时推送</h2>
-        <div class="row"><code>/健康 推送 全部</code> · 早上推全天三餐总览 + 午晚饭前分餐动态提醒</div>
-        <div class="row"><code>/健康 推送 早报</code> / <code>分餐</code> / <code>关闭</code> · 切换个人推送节奏</div>
-        <div class="row"><code>/健康 推送 私聊</code> / <code>群聊</code> · 选择仅私聊（默认）或在当前群推送</div>
-      </div>
-      <div class="box">
-        <h2>04 / 对接 Apple 健康（私聊操作）</h2>
-        <div class="row">加好友后<b>私聊</b>发送 <code>/健康 同步</code> 获取个人同步令牌与接口地址。</div>
-        <div class="row">用 iPhone 自带「快捷指令」定期把 Apple 健康的步数/活动消耗/体重传给机器人动态修正热量，并把 <code>/记一餐</code> 营养回写进 Apple 健康。</div>
-      </div>
-    </div>
-    <div class="foot"><span>支持 / 与 # 指令前缀 · 个人健康档案 AES-256-GCM 加密存储</span><span>私聊发「/健康 删除数据」可一键清除全部个人记录</span></div>
-  </div>`;
-  return { html: wrapHtml('健康饮食管家指南', css, body), width: 860, height: 600 };
+  return {
+    html: readFileSync(new URL('./help.html', import.meta.url), 'utf8'),
+    width: 1080,
+    height: 2340
+  };
 }

@@ -144,3 +144,24 @@ test('B 站登录与续期接口受鉴权和同源保护，保留其他平台与
   const status=await (await post('/api/links/bilibili/check',{},headers)).json();assert.equal(status.state,'expired');assert.equal(JSON.stringify(status).includes('PRIVATE_SESSION'),false);
   assert.equal(readFileSync(join(dir,'admin.json'),'utf8'),admin);assert.match(app.bot.links.cookies.read('douyin'),/OTHER_PLATFORM/);
 });
+
+test('B 站 confirm_pending 在接口报错或连续 3 次网络异常后自动脱离卡死恢复校验', async t => {
+  const f = fixture(t);
+  await login(f);
+  f.service.save({ state: 'confirm_pending', pendingConfirm: true });
+  let count = 0;
+  f.setHandler(url => {
+    if (url.pathname.includes('confirm')) {
+      count += 1;
+      if (count < 3) throw new Error('network glitch');
+      return reply({ code: -101 });
+    }
+    return reply({ code: 0, data: { refresh: false } });
+  });
+  await f.service.check();
+  assert.equal(f.service.status().state, 'confirm_pending');
+  await f.service.check();
+  assert.equal(f.service.status().state, 'confirm_pending');
+  await f.service.check();
+  assert.equal(f.service.status().state, 'valid');
+});

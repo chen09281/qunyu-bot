@@ -28,8 +28,18 @@ export const DEFAULT_MEAL_RATIOS = Object.freeze({
 export const MEAL_LABELS = Object.freeze({
   breakfast: '早餐',
   lunch: '午餐',
-  dinner: '晚餐'
+  dinner: '晚餐',
+  afternoon_tea: '下午茶',
+  late_snack: '夜宵',
+  snack: '加餐'
 });
+
+/** Render a mealType key or custom tag into its display label. */
+export function formatMealTypeLabel(mealType) {
+  const raw = String(mealType || '').trim();
+  if (!raw) return '加餐';
+  return MEAL_LABELS[raw] || raw;
+}
 
 export const FOOD_DB = Object.freeze([
   // Staples
@@ -145,9 +155,44 @@ export function parseMealType(raw) {
   const s = String(raw || '').trim().toLowerCase();
   if (!s) return '';
   if (['breakfast', '早', '早餐', '早饭', 'morning'].includes(s)) return 'breakfast';
-  if (['lunch', '中', '中午', '午餐', '午饭', 'noon'].includes(s)) return 'lunch';
+  if (['lunch', '中', '午', '中午', '午餐', '午饭', 'noon'].includes(s)) return 'lunch';
   if (['dinner', '晚', '晚上', '晚餐', '晚饭', 'evening', 'night'].includes(s)) return 'dinner';
   return '';
+}
+
+const PRESET_MEAL_TAGS = new Set(['下午茶', '夜宵', '加餐', '早午餐', 'brunch', '练前餐', '练后餐']);
+
+/**
+ * Normalize an explicit or inferred meal tag while preserving arbitrary custom labels.
+ * Strips optional outer brackets like `(夜宵)`, `（a）`, `[练后餐]`, `【加餐】`.
+ */
+export function normalizeMealTag(raw) {
+  let cleaned = String(raw ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim();
+  if (!cleaned) return '';
+  const bracketed = /^[(（\[【]\s*([^)）\]】]+?)\s*[)）\]】]$/.exec(cleaned);
+  if (bracketed) cleaned = bracketed[1].trim();
+  cleaned = cleaned.slice(0, 24).trim();
+  if (!cleaned) return '';
+
+  const lower = cleaned.toLowerCase();
+  if (lower === 'auto') return '';
+
+  const canonical = parseMealType(lower);
+  if (canonical) return canonical;
+  if (['afternoon_tea', '下午茶', '午后加餐'].includes(lower)) return '下午茶';
+  if (['late_snack', 'supper', 'midnight_snack', '夜宵', '宵夜'].includes(lower)) return '夜宵';
+  if (['snack', '加餐', '零食'].includes(lower)) return '加餐';
+  return cleaned;
+}
+
+/** Check whether a single-token argument is a known meal keyword rather than a food description. */
+export function isPresetMealKeyword(raw) {
+  const tag = normalizeMealTag(raw);
+  if (!tag) return false;
+  if (parseMealType(tag)) return true;
+  return PRESET_MEAL_TAGS.has(tag.toLowerCase()) || PRESET_MEAL_TAGS.has(tag);
 }
 
 /**
@@ -489,9 +534,11 @@ export function buildMealPlan(profile, dailyTargets, { day = '', logsToday = [],
   const order = ['breakfast', 'lunch', 'dinner'];
 
   const loggedByMeal = { breakfast: [], lunch: [], dinner: [] };
+  const extraLogs = [];
   for (const log of logsToday) {
     const mt = parseMealType(log.mealType);
     if (mt) loggedByMeal[mt].push(log);
+    else extraLogs.push(log);
   }
 
   const eatenTotals = logsToday.reduce((acc, log) => ({
@@ -561,14 +608,16 @@ export function buildMealPlan(profile, dailyTargets, { day = '', logsToday = [],
     eatenTotals,
     remainingBudget,
     rebalanced,
-    meals
+    meals,
+    extraLogs
   };
 }
 
 /** Deterministic fallback nutrition estimator when AI model is unconfigured for plain text meal logs. */
 export function fallbackEstimateMealText(description, defaultMealType = 'lunch') {
   const text = String(description || '').trim();
-  const mealType = parseMealType(text.split(/\s+/)[0]) || defaultMealType;
+  const resolvedDefault = normalizeMealTag(defaultMealType) || 'lunch';
+  const mealType = parseMealType(text.split(/\s+/)[0]) || resolvedDefault;
   let calories = 0, proteinG = 0, carbsG = 0, fatG = 0;
 
   // Allow direct numeric entry like `/记一餐 午餐 580大卡 35g蛋白` or `600kcal 40蛋白`
@@ -603,16 +652,17 @@ export function fallbackEstimateMealText(description, defaultMealType = 'lunch')
       matched.push({ name: r.name, grams: 0, calories: r.kcal, proteinG: r.p });
     }
   }
+  const fallbackLabel = formatMealTypeLabel(mealType);
   if (!matched.length) {
-    calories = mealType === 'breakfast' ? 380 : mealType === 'lunch' ? 620 : 520;
+    calories = mealType === 'breakfast' ? 380 : mealType === 'lunch' ? 620 : mealType === 'dinner' ? 520 : 350;
     proteinG = Math.round((calories * 0.22) / 4);
     carbsG = Math.round((calories * 0.48) / 4);
     fatG = Math.round((calories * 0.30) / 9);
-    matched.push({ name: text.slice(0, 60) || MEAL_LABELS[mealType], grams: 0, calories, proteinG });
+    matched.push({ name: text.slice(0, 60) || fallbackLabel, grams: 0, calories, proteinG });
   }
   return {
     mealType,
-    summary: text.slice(0, 120) || MEAL_LABELS[mealType],
+    summary: text.slice(0, 120) || fallbackLabel,
     calories: Math.round(calories),
     proteinG: Math.round(proteinG * 10) / 10,
     carbsG: Math.round(carbsG * 10) / 10,
@@ -621,10 +671,22 @@ export function fallbackEstimateMealText(description, defaultMealType = 'lunch')
   };
 }
 
-export function inferCurrentMealSlot(hour) {
-  if (hour < 10) return 'breakfast';
-  if (hour < 15) return 'lunch';
-  return 'dinner';
+/**
+ * Allocate meal tag strictly by Beijing clock time:
+ * 05:00-10:00 breakfast, 10:00-14:00 lunch, 14:00-17:00 下午茶,
+ * 17:00-21:30 dinner, 21:30-05:00 夜宵.
+ */
+export function inferCurrentMealSlot(hourOrParts, minute = 0) {
+  const rawHour = hourOrParts && typeof hourOrParts === 'object' ? hourOrParts.hour : hourOrParts;
+  const rawMin = hourOrParts && typeof hourOrParts === 'object' ? hourOrParts.minute : minute;
+  const h = Math.max(0, Math.min(23, Math.floor(Number(rawHour) || 0)));
+  const m = Math.max(0, Math.min(59, Math.floor(Number(rawMin) || 0)));
+  const totalMinutes = h * 60 + m;
+  if (totalMinutes >= 300 && totalMinutes < 600) return 'breakfast';
+  if (totalMinutes >= 600 && totalMinutes < 840) return 'lunch';
+  if (totalMinutes >= 840 && totalMinutes < 1020) return '下午茶';
+  if (totalMinutes >= 1020 && totalMinutes < 1290) return 'dinner';
+  return '夜宵';
 }
 
 export function mealSourceLabel(source) {
@@ -665,5 +727,12 @@ export function formatPlanText(userName, plan, singleMealType = '') {
     ].join('\n');
   });
 
-  return `${header.join('\n')}\n\n${blocks.join('\n\n')}`;
+  const extraBlock = !singleMealType && Array.isArray(plan.extraLogs) && plan.extraLogs.length
+    ? [[
+        '🍪 【已记录其他餐次 / 加餐】',
+        ...plan.extraLogs.map(l => `  · [${formatMealTypeLabel(l.mealType)}] ${l.summary}：${l.calories} kcal（蛋白 ${l.proteinG}g · 碳水 ${l.carbsG}g · 脂肪 ${l.fatG}g）`)
+      ].join('\n')]
+    : [];
+
+  return `${header.join('\n')}\n\n${[...blocks, ...extraBlock].join('\n\n')}`;
 }

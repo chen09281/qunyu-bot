@@ -98,7 +98,16 @@ export class CheckinService {
     try {
       const member = await this.onebot('get_group_member_info', { group_id: group, user_id: user, no_cache: true });
       return this.enabled(group) && String(member?.user_id) === user && String(member?.group_id) === group;
-    } catch { return false; }
+    } catch (error) {
+      if (error?.qqSessionInvalid || error?.code === 'ONEBOT_FAILURE') {
+        const now = this.now();
+        if (!this.lastMembershipWarnAt || now - this.lastMembershipWarnAt > 300000) {
+          this.lastMembershipWarnAt = now;
+          this.log('warn', `查询群成员身份失败，暂时跳过群 ${group} 成员校验：${error.message}`);
+        }
+      }
+      return false;
+    }
   }
   async reply(event, text) {
     if (this.closed) return;
@@ -183,20 +192,22 @@ export class CheckinService {
     if (command === null) return null;
     const config = this.store.config, user = String(event.user_id), group = event.message_type === 'group';
     if (this.closed || event.post_type !== 'message' || !['group', 'private'].includes(event.message_type) || !qq(event.self_id) || !qq(user)
-      || String(event.self_id) === user || (config.botId && config.botId !== String(event.self_id)) || event.message_id == null
+      || String(event.self_id) === user || event.message_id == null
       || (group && (!qq(event.group_id) || !allowed(config, event.group_id)))) return { ignored: 'checkin_unauthorized' };
     const now = this.now();
     for (const [key, time] of this.seen) if (now - time > 600000) this.seen.delete(key);
     for (const [key, time] of this.cooldowns) if (now - time > 600000) this.cooldowns.delete(key);
     const id = `${event.self_id}:${event.message_type}:${event.group_id || ''}:${event.message_id}`;
     if (this.seen.has(id)) return { ignored: 'duplicate' };
-    if (this.active.has(user) || this.active.size >= 2 || (this.cooldowns.has(user) && now - this.cooldowns.get(user) < 3000)) return { ignored: 'checkin_busy' };
-    this.seen.set(id, now); this.cooldowns.set(user, now);
+    const isDocAction = /^(?:帮助|文档)(?:\s|$)/.test(command);
+    if (!isDocAction && (this.active.has(user) || this.active.size >= 2 || (this.cooldowns.has(user) && now - this.cooldowns.get(user) < 3000))) return { ignored: 'checkin_busy' };
+    this.seen.set(id, now);
+    if (!isDocAction) this.cooldowns.set(user, now);
     if (this.seen.size > 2000) this.seen.delete(this.seen.keys().next().value);
     if (this.cooldowns.size > 1000) this.cooldowns.delete(this.cooldowns.keys().next().value);
-    this.active.add(user);
+    if (!isDocAction) this.active.add(user);
     const job = this.handle(event, command).catch(() => this.log('warn', '签到指令处理或 QQ 回执失败'))
-      .finally(() => { this.active.delete(user); this.jobs.delete(job); });
+      .finally(() => { if (!isDocAction) this.active.delete(user); this.jobs.delete(job); });
     this.jobs.add(job); return { accepted: true, plugin: 'checkin' };
   }
   async handle(event, command) {

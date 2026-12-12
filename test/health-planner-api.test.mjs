@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSSRApp } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { createApplication } from '../src/server.mjs';
+import { HealthPlannerStore } from '../src/health-planner/store.mjs';
 import { useConsole } from '../frontend/src/composables/useConsole.js';
 
 const built = existsSync(resolve(dirname(fileURLToPath(import.meta.url)), '../dist/index.html'));
@@ -35,15 +36,153 @@ async function fixture(t) {
   return { app, url };
 }
 
+test('Apple Watch 日数据按 Token 和本地日隔离，补传后可从磁盘查询', async t => {
+  const { app, url } = await fixture(t);
+  const store = app.healthPlannerStore;
+  store.now = () => Date.parse('2026-11-26T02:00:00Z');
+  const owner = store.ensureUser('51001');
+  const other = store.ensureUser('51002');
+  store.save();
+  const endpoint = url + '/bridge/health/watch-day';
+  const get = (query = '', token = owner.syncToken) => fetch(endpoint + query, {
+    headers: { Authorization: 'Bearer ' + token }
+  });
+  const post = (data, token = owner.syncToken, mime = 'application/json') => fetch(endpoint, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': mime },
+    body: JSON.stringify(data)
+  });
+  const sample = { start: '2026-11-25T08:00:00-08:00', end: '2026-11-25T08:05:00-08:00', value: 256, source: 'My Watch' };
+  const data = {
+    schemaVersion: 1, date: '2026-11-25', timeZone: 'America/Los_Angeles', collectedAt: '2026-11-25T17:00:00-08:00',
+    metrics: { stepCount: { unit: 'count', samples: [sample] } },
+    sleep: [{ start: '2026-11-24T23:00:00-08:00', end: '2026-11-25T02:00:00-08:00', stage: 'asleepCore', source: 'My Watch' }]
+  };
+  assert.equal((await fetch(endpoint)).status, 401);
+  assert.equal((await post({}, 'invalid')).status, 401);
+  assert.equal((await post(data, owner.syncToken, 'text/plain')).status, 415);
+  assert.equal((await get('?date=2026-02-30')).status, 400);
+  assert.equal((await get('?date=')).status, 400);
+  assert.deepEqual(await (await post(data)).json(), { ok: true, date: data.date });
+  assert.equal((await post(data)).status, 200);
+  assert.equal((await get('?date=' + data.date + '&userId=51001', other.syncToken)).status, 404);
+  const read = await get();
+  assert.equal(read.status, 200, '当地是 25 日，UTC 已经是 26 日');
+  assert.equal(read.headers.get('cache-control'), 'no-store');
+  const first = await read.json();
+  assert.equal(first.summary.metrics.stepCount.sum, 256);
+  assert.equal(first.summary.sleep.totalAsleepMin, 180);
+  assert.equal(first.data.metrics.stepCount.samples.length, 1);
+  assert.equal((await get('?date=2026-11-26')).status, 404);
+
+  const later = { ...data, collectedAt: '2026-11-25T17:30:00-08:00', sleep: [], metrics: {
+    stepCount: { unit: 'count', samples: [] },
+    heartRate: { unit: 'bpm', samples: [{ ...sample, value: 72, end: sample.start }] }
+  } };
+  assert.equal((await post(later)).status, 200);
+  assert.equal((await post(data)).status, 409, '旧采集不能回滚新记录');
+  assert.equal((await post({ ...later, timeZone: 'America/Vancouver' })).status, 409);
+  assert.equal((await post({ ...later, metrics: {} })).status, 400);
+  assert.equal((await post({ ...later, metrics: { heartRate: { unit: 'ms', samples: [sample] } } })).status, 400);
+  assert.equal((await post({
+    ...later, format: 'shortcut-columns', rawMetrics: {
+      stepCount: { starts: sample.start, values: '300', units: 'count', sources: sample.source, grouped: 'hour' },
+      heartRate: { starts: ' ', values: ' ', units: ' ', sources: ' ' }
+    }
+  })).status, 200);
+  const saved = await (await get('?date=' + data.date)).json();
+  assert.equal(saved.summary.metrics.stepCount.sum, 300);
+  assert.equal(saved.summary.metrics.heartRate.avg, 72);
+  assert.deepEqual(saved.data.sleep, first.data.sleep);
+  const bytes = await readFile(store.watchDays.path);
+  assert.equal(bytes.includes(Buffer.from(sample.source)), false);
+  assert.equal(bytes.includes(Buffer.from(data.timeZone)), false);
+  const reloaded = new HealthPlannerStore(app.dataDir);
+  try {
+    assert.deepEqual(reloaded.watchDays.get(owner.userId, data.date), saved.data);
+  } finally {
+    reloaded.watchDays.close();
+  }
+  const oldToken = owner.syncToken;
+  store.rotateSyncToken(owner.userId);
+  assert.equal((await get('', oldToken)).status, 401);
+  assert.equal((await get()).status, 200);
+
+  // Relative date queries (today / yesterday / latest) + shortcut-columns upload + admin /api/health-monitor/watch-day
+  store.now = () => Date.parse('2026-11-26T12:00:00+08:00');
+  const colPost = await post({
+    schemaVersion: 1,
+    format: 'shortcut-columns',
+    date: '2026-11-25',
+    timeZone: 'America/Los_Angeles',
+    collectedAt: '2026-11-26T12:00:00+08:00',
+    watchSource: 'My Watch',
+    rawMetrics: {
+      oxygenSaturation: {
+        starts: '2026-11-25T06:00:00-08:00',
+        ends: '2026-11-25T06:00:00-08:00',
+        values: '0.99',
+        units: '%',
+        sources: 'My Watch'
+      }
+    }
+  });
+  assert.equal(colPost.status, 200);
+  const latestRes = await get('?date=latest');
+  assert.equal(latestRes.status, 200);
+  const latestJson = await latestRes.json();
+  assert.equal(latestJson.summary.metrics.oxygenSaturation.latest, 99);
+  assert.equal((await get('?date=today')).status, 200, '2026-11-26 12:00+08:00 在洛杉矶仍是 2026-11-25 20:00');
+  store.now = () => Date.parse('2026-11-26T20:00:00-08:00');
+  assert.equal((await get('?date=yesterday')).status, 200);
+  assert.equal((await get('?date=today')).status, 404);
+
+  // Admin /api/health-monitor/watch-day requires admin cookie, never leaks syncToken
+  assert.equal((await fetch(`${url}/api/health-monitor/watch-day?userId=51001&date=latest`)).status, 401);
+  const loginRes = await fetch(`${url}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-admin-request': '1' },
+    body: JSON.stringify({ username: 'admin', password: 'test1234' })
+  });
+  const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+  const adminWatchRes = await fetch(`${url}/api/health-monitor/watch-day?userId=51001&date=yesterday`, {
+    headers: { Cookie: cookie }
+  });
+  assert.equal(adminWatchRes.status, 200);
+  assert.equal(adminWatchRes.headers.get('cache-control'), 'no-store');
+  const adminWatchRaw = await adminWatchRes.text();
+  assert.equal(adminWatchRaw.includes(owner.syncToken), false);
+  const adminWatch = JSON.parse(adminWatchRaw);
+  assert.equal(adminWatch.userId, '51001');
+  assert.equal(adminWatch.date, '2026-11-25');
+  assert.deepEqual(adminWatch.availableDays, ['2026-11-25']);
+  assert.equal(adminWatch.summary.metrics.oxygenSaturation.latest, 99);
+  const adminMissingDay = await fetch(`${url}/api/health-monitor/watch-day?userId=51001&date=today`, {
+    headers: { Cookie: cookie }
+  });
+  assert.equal(adminMissingDay.status, 404);
+  assert.deepEqual((await adminMissingDay.json()).availableDays, ['2026-11-25']);
+
+  store.deleteUser(owner.userId);
+  store.ensureUser(owner.userId);
+  assert.equal((await get('?date=' + data.date, store.getUser(owner.userId).syncToken)).status, 404);
+});
+
 test('Apple 健康桥接 API (/bridge/health/*) 鉴权与读写闭环，不被后台同源拦截或返回 HTML', { skip: built ? false : '需要先 npm run build' }, async t => {
   const { app, url } = await fixture(t);
   const user = app.healthPlannerStore.upsertProfile('50001', { userName: '小张', groupId: '10001' }, {
     sex: 'male', age: 27, heightCm: 178, weightKg: 76, bodyFatPct: null,
     goal: 'cut', activityLevel: 'moderate', dietStyle: 'balanced', dislikes: [], mealRatios: { breakfast: 0.3, lunch: 0.4, dinner: 0.3 }
   });
-  app.healthPlannerStore.addMealLog('50001', '2026-11-13', {
+  const { log: firstMeal } = app.healthPlannerStore.addMealLog('50001', '2026-11-13', {
     mealType: 'lunch', summary: '轻食鸡胸肉沙拉', calories: 480, proteinG: 38, carbsG: 35, fatG: 16
   }, true);
+  const { log: macroOnly } = app.healthPlannerStore.addMealLog('50001', '2026-11-13', {
+    mealType: 'lunch', summary: '手动录入营养素', calories: 0, proteinG: 6, carbsG: 3, fatG: 2,
+    loggedAt: Date.parse('2026-11-13T12:45:00+08:00')
+  }, true, { manualSync: true });
+  const { log: historical } = app.healthPlannerStore.addMealLog('50001', '2026-11-13', {
+    mealType: 'lunch', summary: '未加入同步队列的历史餐食', calories: 500
+  }, false);
 
   // 1. Missing or invalid token returns 401 JSON
   const unauthSync = await fetch(`${url}/bridge/health/sync`, {
@@ -91,21 +230,37 @@ test('Apple 健康桥接 API (/bridge/health/*) 鉴权与读写闭环，不被�
   });
   assert.equal(pendingRes.status, 200);
   const pendingBody = await pendingRes.json();
-  assert.equal(pendingBody.count, 1);
-  assert.equal(pendingBody.items[0].calories, 480);
+  assert.equal(pendingBody.count, 2);
+  const recorded = pendingBody.items.find(item => item.id !== macroOnly.id);
+  assert.deepEqual([recorded.calories, recorded.proteinG, recorded.carbsG, recorded.fatG], [480, 38, 35, 16]);
+  const pendingMacros = pendingBody.items.find(item => item.id === macroOnly.id);
+  assert.deepEqual([pendingMacros.calories, pendingMacros.proteinG, pendingMacros.carbsG, pendingMacros.fatG], [0, 6, 3, 2]);
+  assert.equal(pendingMacros.loggedAtIso, '2026-11-13T12:45:00+08:00');
+  const bridgeHeaders = { Authorization: `Bearer ${user.syncToken}` };
+  const pullPage = () => fetch(`${url}/bridge/health/pending?limit=1`, { headers: bridgeHeaders }).then(r => r.json());
+  assert.deepEqual((await pullPage()).items.map(item => item.id), [firstMeal.id]);
+  assert.equal((await fetch(`${url}/bridge/health/pending?limit=0`, { headers: bridgeHeaders })).status, 400);
+  assert.equal((await fetch(`${url}/bridge/health/pending?limit=101`, { headers: bridgeHeaders })).status, 400);
 
-  const ackRes = await fetch(`${url}/bridge/health/ack`, {
+  const acknowledge = ids => fetch(`${url}/bridge/health/ack`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${user.syncToken}`
     },
-    body: JSON.stringify({ ids: pendingBody.items.map(i => i.id) })
+    body: JSON.stringify({ ids })
   });
+  const ackFirst = await acknowledge([recorded.id]);
+  assert.deepEqual(await ackFirst.json(), { ok: true, acked: 1, remaining: 1 });
+  assert.deepEqual((await pullPage()).items.map(item => item.id), [macroOnly.id]);
+  const ackRes = await acknowledge(`${macroOnly.id}\n`);
   assert.equal(ackRes.status, 200);
   const ackBody = await ackRes.json();
   assert.equal(ackBody.acked, 1);
   assert.equal(ackBody.remaining, 0);
+  const meals = app.healthPlannerStore.getUser('50001').mealLogs['2026-11-13'];
+  assert.ok(meals.find(meal => meal.id === macroOnly.id).appleSyncedAt > 0);
+  assert.equal(meals.find(meal => meal.id === historical.id).appleSyncedAt, undefined);
 
   // 5. Admin /api/health-planner requires session and omits PII/syncToken
   assert.equal((await fetch(`${url}/api/health-planner`)).status, 401);
@@ -198,9 +353,11 @@ test('Apple Shortcuts 安装页 (/tools/health/*) 与快捷记餐端到端 API (
   const html = await pageRes.text();
   assert.match(html, /\/tools\/health\/health\.css/);
   assert.match(html, /\/tools\/health\/health\.js/);
-  assert.match(html, /health-quick-log-meal\.shortcut/);
-  assert.match(html, /health-sync-apple-to-bot\.shortcut/);
   assert.match(html, /health-meals-bot-to-apple\.shortcut/);
+  assert.match(html, /health-watch-yesterday-to-bot\.shortcut/);
+  assert.match(html, /health-quick-log-meal\.shortcut/);
+  assert.match(html, /health-import-unsynced-to-apple\.shortcut/);
+  assert.doesNotMatch(html, /health-sync-apple-to-bot\.shortcut/);
 
   const cssRes = await fetch(`${url}/tools/health/health.css`);
   assert.equal(cssRes.status, 200);
@@ -213,7 +370,8 @@ test('Apple Shortcuts 安装页 (/tools/health/*) 与快捷记餐端到端 API (
   const manifestRes = await fetch(`${url}/tools/health/manifest.json`);
   assert.equal(manifestRes.status, 200);
   const manifest = await manifestRes.json();
-  assert.equal(manifest.files.length, 3);
+  assert.equal(manifest.files.length, 4);
+  assert.equal((await fetch(`${url}/downloads/health-sync-apple-to-bot.shortcut`)).status, 404);
   for (const file of manifest.files) {
     assert.equal(file.available, true);
     assert.ok(file.bytes > 1000);
@@ -227,6 +385,14 @@ test('Apple Shortcuts 安装页 (/tools/health/*) 与快捷记餐端到端 API (
     const binRes = await fetch(`${url}${file.url}`);
     assert.equal(binRes.status, 200);
     assert.equal(binRes.headers.get('content-type'), 'application/octet-stream');
+    const disposition = binRes.headers.get('content-disposition');
+    assert.match(disposition, /filename\*=UTF-8''/);
+    if (file.name === 'health-import-unsynced-to-apple.shortcut') {
+      assert.equal(decodeURIComponent(disposition.split("filename*=UTF-8''")[1]), '导入未同步记录到Apple健康.shortcut');
+    }
+    if (file.name === 'health-watch-yesterday-to-bot.shortcut') {
+      assert.equal(decodeURIComponent(disposition.split("filename*=UTF-8''")[1]), '上传昨日AppleWatch健康.shortcut');
+    }
     const bytes = Buffer.from(await binRes.arrayBuffer());
     assert.equal(bytes.subarray(0, 4).toString('ascii'), 'AEA1', `${file.name} 应为 Apple 已签名快捷指令`);
     assert.equal(createHash('sha256').update(bytes).digest('hex'), file.sha256);

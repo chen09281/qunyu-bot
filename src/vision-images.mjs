@@ -30,7 +30,7 @@ function invokeWorker(input, { signal, timeout = 25, python = process.env.VISION
 }
 
 export async function prepareVisionImages(urls, { signal, download = downloadVisionImage, worker = runVisionWorker } = {}) {
-  const images = [], notes = [], sizes = [];
+  const images = [], originals = [], notes = [], sizes = [];
   let crops = 0, fallback = 0, limited = false, partial = false, originalBytes = 0;
   for (const [index, url] of urls.entries()) {
     signal?.throwIfAborted();
@@ -38,6 +38,12 @@ export async function prepareVisionImages(urls, { signal, download = downloadVis
       const original = await download(url, { signal, timeout: 15 }); signal?.throwIfAborted();
       originalBytes += original.buffer.length;
       if (originalBytes > 40 * 1024 * 1024) throw Object.assign(new Error('多张原图合计超过 40 MiB，请减少图片后重试'), { visionLimit: true });
+      originals.push({
+        index: index + 1,
+        url,
+        buffer: original.buffer,
+        mime: original.mime || original.type || 'image/jpeg'
+      });
       const result = await worker({ data: original.buffer.toString('base64'), maxCrops: Math.min(8, Math.floor(8 / urls.length)), maxBytes: Math.floor(24 * 1024 * 1024 / urls.length) }, { signal });
       signal?.throwIfAborted();
       images.push(result.overview ? `data:${result.overview.mime};base64,${result.overview.data}` : url);
@@ -51,8 +57,9 @@ export async function prepareVisionImages(urls, { signal, download = downloadVis
     } catch (error) {
       if (error.visionLimit) throw error;
       signal?.throwIfAborted(); images.push(url); sizes.push('未能读取'); fallback++;
+      originals.push({ index: index + 1, url, buffer: null, mime: '' });
       notes.push(`第${index + 1}张图片只传入原图链接，未能在服务器生成细节切片；请根据实际可见内容回答，不要编造小字。`);
     }
   }
-  return { images, notes: notes.join('\n'), stats: { imageSizes: sizes.join('、'), imageOriginalBytes: originalBytes, imageDetailCrops: crops, imageModelInputs: images.length, imagePreparationFallbacks: fallback, imageDetailLimited: limited, imageDetailPartial: partial } };
+  return { images, originals, notes: notes.join('\n'), stats: { imageSizes: sizes.join('、'), imageOriginalBytes: originalBytes, imageDetailCrops: crops, imageModelInputs: images.length, imagePreparationFallbacks: fallback, imageDetailLimited: limited, imageDetailPartial: partial } };
 }

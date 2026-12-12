@@ -123,7 +123,10 @@ test('QQ 指令完整闭环：建档、拍照识图记一餐、Apple 队列联�
     .filter(item => item.action === 'send_private_msg')
     .map(item => item.params.message.map(s => s.data?.text || '').join(''))
     .join('\n');
-  assert.match(syncText, /https:\/\/bot\.example\.com\/bridge\/health\/sync/);
+  assert.match(syncText, /https:\/\/bot\.example\.com\/bridge\/health\/pending\?limit=50/);
+  assert.match(syncText, /https:\/\/bot\.example\.com\/bridge\/health\/ack/);
+  assert.doesNotMatch(syncText, /\/bridge\/health\/sync/);
+  assert.doesNotMatch(syncText, /同步Apple健康到Bot\.shortcut/);
   assert.match(syncText, /个人同步 Token：/);
 
   // 4. Photo meal log triggers vision estimation & queues Apple Health writeback
@@ -140,6 +143,15 @@ test('QQ 指令完整闭环：建档、拍照识图记一餐、Apple 队列联�
   cmds.receive(groupMsg(5, '/健康 撤销'));
   await Promise.all([...cmds.jobs]);
   assert.equal(plannerStore.pullPendingAppleSync('20001').length, 0);
+
+  for (const [id, command] of [[50, '/健康 档案'], [51, '/健康 今日']]) {
+    nowMs += 2000;
+    assert.ok(cmds.receive(groupMsg(id, command)).accepted);
+    await Promise.all([...cmds.jobs]);
+    const reply = sent.at(-1).params.message.map(part => part.data?.text || '').join('');
+    assert.match(reply, /请私聊/);
+    assert.doesNotMatch(reply, /72 kg|目标总预算|Apple 健康已汇报/);
+  }
 
   // 6. Delete user data via private chat confirmation
   nowMs += 2000;
@@ -203,12 +215,44 @@ test('定时推送 tick 按北京时间早报与午晚分时段推送，且同�
   assert.equal(lunchMsg.includes('【早餐'), false);
 });
 
-test('parseHealthCommand 解析指令前缀与参数边界', () => {
-  const event = text => ({ self_id: '999', message: [{ type: 'text', data: { text } }] });
+test('parseHealthCommand 解析指令前缀与参数边界（含自定义标签与无标签）', () => {
+  const event = (text, extra = []) => ({ self_id: '999', message: [{ type: 'text', data: { text } }, ...extra] });
   assert.equal(parseHealthCommand(event('普通聊天')), null);
   assert.equal(parseHealthCommand(event('#饮食 方案'))?.type, 'plan');
   assert.equal(parseHealthCommand(event('/吃什么 晚'))?.mealType, 'dinner');
   assert.equal(parseHealthCommand(event('/记一餐 早餐 牛奶麦片'))?.mealType, 'breakfast');
+  assert.equal(parseHealthCommand(event('/记一餐 午餐 米饭x1'))?.mealType, 'lunch');
+  assert.equal(parseHealthCommand(event('/记一餐 午饭 米饭x1'))?.mealType, 'lunch');
+  assert.equal(parseHealthCommand(event('/记一餐 午 米饭x1'))?.mealType, 'lunch');
+
+  assert.deepEqual(
+    parseHealthCommand(event('/记一餐 (a) 鸡蛋牛奶')),
+    { type: 'log_meal', mealType: 'a', description: '鸡蛋牛奶', hasMedia: false }
+  );
+  assert.deepEqual(
+    parseHealthCommand(event('/记一餐 （练后餐）蛋白粉香蕉')),
+    { type: 'log_meal', mealType: '练后餐', description: '蛋白粉香蕉', hasMedia: false }
+  );
+  assert.deepEqual(
+    parseHealthCommand(event('/记一餐 夜宵 烤串配可乐')),
+    { type: 'log_meal', mealType: '夜宵', description: '烤串配可乐', hasMedia: false }
+  );
+  assert.deepEqual(
+    parseHealthCommand(event('/健康 记一餐 [下午茶] 拿铁一块饼干')),
+    { type: 'log_meal', mealType: '下午茶', description: '拿铁一块饼干', hasMedia: false }
+  );
+  assert.deepEqual(
+    parseHealthCommand(event('/记一餐 烧烤')),
+    { type: 'log_meal', mealType: '', description: '烧烤', hasMedia: false }
+  );
+  assert.deepEqual(
+    parseHealthCommand(event('/记一餐 晚餐', [{ type: 'image', data: { url: 'https://img.example/1.jpg' } }])),
+    { type: 'log_meal', mealType: 'dinner', description: '', hasMedia: true }
+  );
+  assert.deepEqual(
+    parseHealthCommand(event('/记一餐 (夜宵)', [{ type: 'image', data: { url: 'https://img.example/2.jpg' } }])),
+    { type: 'log_meal', mealType: '夜宵', description: '', hasMedia: true }
+  );
 });
 
 test('mealSourceLabel、logMealFromBridge 与字符串 ids 确认闭环', async t => {
@@ -291,6 +335,8 @@ test('mealSourceLabel、logMealFromBridge 与字符串 ids 确认闭环', async 
   assert.equal(ackRes.status, 200);
   assert.equal(ackRes.body.acked, 2);
   assert.equal(ackRes.body.remaining, 0);
+  assert.ok(plannerStore.getUser('40001').appleHealth.lastSyncAt > 0);
+  assert.equal(plannerStore.publicSummary().stats.appleBoundCount, 1);
 
   // QQ reply also prints DeepSeek/AI 模型估算 instead of vague 文字录入/估算
   const sent = [];
@@ -343,7 +389,7 @@ test('HealthPlannerCommands 支持 QQ 直发已签名 iPhone 快捷指令文件�
     napcatMediaDir: '/app/qqbot-media'
   });
 
-  // 1. 私聊 /健康 同步：直接发送 3 个 .shortcut 文件，并下发可复制的服务器地址与个人 Token
+  // 1. 私聊 /健康 同步：直接发送 4 个 .shortcut 文件，并下发可复制的服务器地址与个人 Token
   cmds.receive({
     post_type: 'message',
     message_type: 'private',
@@ -356,10 +402,10 @@ test('HealthPlannerCommands 支持 QQ 直发已签名 iPhone 快捷指令文件�
   await Promise.all([...cmds.jobs]);
 
   const privateUploads = sent.filter(item => item.action === 'upload_private_file');
-  assert.equal(privateUploads.length, 3);
+  assert.equal(privateUploads.length, 4);
   assert.deepEqual(
     privateUploads.map(item => item.params.name),
-    ['桌面一键记一餐.shortcut', '同步Apple健康到Bot.shortcut', 'Bot记餐写回Apple健康.shortcut']
+    ['Bot记餐写回Apple健康.shortcut', '上传昨日AppleWatch健康.shortcut', '桌面一键记一餐.shortcut', '导入未同步记录到Apple健康.shortcut']
   );
   for (const upload of privateUploads) {
     assert.equal(upload.params.user_id, '50001');
@@ -373,13 +419,16 @@ test('HealthPlannerCommands 支持 QQ 直发已签名 iPhone 快捷指令文件�
   assert.equal(privateMsgs.length, 3);
   assert.match(privateMsgs[0], /服务器地址：https:\/\/bot\.example\.com/);
   assert.match(privateMsgs[0], /个人同步 Token：/);
+  assert.match(privateMsgs[0], /\/bridge\/health\/watch-day/);
+  assert.doesNotMatch(privateMsgs[0], /同步Apple健康到Bot\.shortcut/);
+  assert.doesNotMatch(privateMsgs[0], /\/bridge\/health\/sync/);
   const issuedToken = plannerStore.getUser('50001')?.syncToken;
   assert.ok(issuedToken);
   assert.ok(privateMsgs[0].includes(issuedToken));
   assert.equal(privateMsgs[1], 'https://bot.example.com');
   assert.equal(privateMsgs[2], issuedToken);
 
-  // 2. 群聊 /健康 快捷指令：通过 upload_group_file 发送 3 个文件且不泄露个人 Token
+  // 2. 群聊 /健康 快捷指令：通过 upload_group_file 发送 4 个快捷指令文件且不泄露个人 Token
   sent.length = 0;
   cmds.receive({
     post_type: 'message',
@@ -394,10 +443,10 @@ test('HealthPlannerCommands 支持 QQ 直发已签名 iPhone 快捷指令文件�
   await Promise.all([...cmds.jobs]);
 
   const groupUploads = sent.filter(item => item.action === 'upload_group_file');
-  assert.equal(groupUploads.length, 3);
+  assert.equal(groupUploads.length, 4);
   assert.deepEqual(
     groupUploads.map(item => item.params.name),
-    ['桌面一键记一餐.shortcut', '同步Apple健康到Bot.shortcut', 'Bot记餐写回Apple健康.shortcut']
+    ['Bot记餐写回Apple健康.shortcut', '上传昨日AppleWatch健康.shortcut', '桌面一键记一餐.shortcut', '导入未同步记录到Apple健康.shortcut']
   );
   for (const upload of groupUploads) {
     assert.equal(upload.params.group_id, '20001');
@@ -421,4 +470,201 @@ test('HealthPlannerCommands 支持 QQ 直发已签名 iPhone 快捷指令文件�
     symCmds.sendShortcutFiles({ user_id: '50001' }, { isGroup: false }),
     /符号链接/
   );
+});
+
+test('自定义标签与无标签按时间段分配不被 AI 覆盖，QQ 回复正确展示标签', async t => {
+  const dataDir = makeTempDir(t);
+  const configStore = await openStore(dataDir, 'test1234');
+  configStore.save({
+    enabled: true,
+    botId: '99999',
+    allowedPrivateUsers: ['60001'],
+    deepseekKey: 'test-ds-key'
+  });
+
+  let nowMs = Date.parse('2026-11-15T22:15:00+08:00');
+  const sent = [];
+  const plannerStore = new HealthPlannerStore(dataDir, { now: () => nowMs });
+  plannerStore.upsertProfile('60001', { userName: '小张' }, {
+    sex: 'male', age: 27, heightCm: 175, weightKg: 70, bodyFatPct: null,
+    goal: 'maintain', activityLevel: 'moderate', dietStyle: 'balanced', dislikes: [], mealRatios: { breakfast: 0.3, lunch: 0.4, dinner: 0.3 }
+  });
+
+  // Intentionally return mealType: 'breakfast' from AI to ensure time-slot & explicit-tag rules win.
+  const service = new HealthPlannerService(plannerStore, configStore, {
+    now: () => nowMs,
+    askModel: async () => JSON.stringify({
+      mealType: 'breakfast',
+      summary: '鸡蛋牛奶',
+      calories: 320,
+      proteinG: 20,
+      carbsG: 14,
+      fatG: 18
+    })
+  });
+
+  const cmds = new HealthPlannerCommands(configStore, service, {
+    now: () => nowMs,
+    onebot: async (action, params) => { sent.push({ action, params }); return {}; }
+  });
+  const sendPrivate = (id, text) => {
+    cmds.receive({
+      post_type: 'message',
+      message_type: 'private',
+      self_id: '99999',
+      user_id: '60001',
+      message_id: id,
+      sender: { nickname: '小张' },
+      message: [{ type: 'text', data: { text } }]
+    });
+  };
+  const lastReply = () => sent.at(-1).params.message.map(s => s.data?.text || '').join('');
+
+  // 1. No tag at 22:15 -> 夜宵
+  sendPrivate(1, '/记一餐 烤串');
+  await Promise.all([...cmds.jobs]);
+  assert.match(lastReply(), /已记录【夜宵】/);
+
+  // 2. Explicit custom tag -> (a)
+  nowMs += 2000;
+  sendPrivate(2, '/记一餐 (a) 鸡蛋牛奶');
+  await Promise.all([...cmds.jobs]);
+  assert.match(lastReply(), /已记录【a】/);
+
+  // 3. Explicit custom tag without brackets -> 练后餐
+  nowMs += 2000;
+  sendPrivate(3, '/记一餐 练后餐 鸡胸肉');
+  await Promise.all([...cmds.jobs]);
+  assert.match(lastReply(), /已记录【练后餐】/);
+
+  // 4. Time slots 08:00 -> breakfast, 12:30 -> lunch, 15:30 -> 下午茶, 19:00 -> dinner, 01:30 -> 夜宵
+  const timeCases = [
+    ['2026-11-16T08:00:00+08:00', 'breakfast'],
+    ['2026-11-16T12:30:00+08:00', 'lunch'],
+    ['2026-11-16T15:30:00+08:00', '下午茶'],
+    ['2026-11-16T19:00:00+08:00', 'dinner'],
+    ['2026-11-17T01:30:00+08:00', '夜宵']
+  ];
+  for (const [iso, expectedType] of timeCases) {
+    nowMs = Date.parse(iso);
+    const { log } = await service.estimateAndLogMeal({ userId: '60001', textDescription: '鸡蛋牛奶' });
+    assert.equal(log.mealType, expectedType);
+  }
+
+  // 5. /健康 今日 & /健康 撤销 render custom tags cleanly on 2026-11-15
+  nowMs = Date.parse('2026-11-15T23:00:00+08:00');
+  // Clear cooldown window from 2026-11-17 future timestamp test before jumping back to 2026-11-15
+  cmds.cooldowns.clear();
+  sendPrivate(4, '/健康 今日');
+  await Promise.all([...cmds.jobs]);
+  const todayReply = lastReply();
+  assert.match(todayReply, /\[夜宵\]/);
+  assert.match(todayReply, /\[a\]/);
+  assert.match(todayReply, /\[练后餐\]/);
+  assert.equal(todayReply.includes('undefined'), false);
+
+  nowMs += 2000;
+  sendPrivate(5, '/健康 撤销');
+  await Promise.all([...cmds.jobs]);
+  const undoReply = lastReply();
+  assert.match(undoReply, /练后餐记录/);
+  assert.equal(undoReply.includes('undefined'), false);
+});
+
+test('HealthPlannerCommands 修复 /记一餐 非预设食材词被吞、冒号括号、表情/引用 @ 他人、图像回退与跨午夜推送', async t => {
+  assert.deepEqual(
+    parseHealthCommand({ message: [{ type: 'text', data: { text: '/记一餐 牛肉面 1碗' } }] }),
+    { type: 'log_meal', mealType: '', description: '牛肉面 1碗', hasMedia: false }
+  );
+  assert.deepEqual(
+    parseHealthCommand({ message: [{ type: 'text', data: { text: '/记一餐(夜宵) 烤串' } }] }),
+    { type: 'log_meal', mealType: '夜宵', description: '烤串', hasMedia: false }
+  );
+  assert.deepEqual(
+    parseHealthCommand({ message: [{ type: 'text', data: { text: '/记一餐：皮蛋瘦肉粥' } }] }),
+    { type: 'log_meal', mealType: '', description: '皮蛋瘦肉粥', hasMedia: false }
+  );
+  assert.deepEqual(
+    parseHealthCommand({
+      self_id: '99999',
+      message: [
+        { type: 'reply', data: { id: '555' } },
+        { type: 'at', data: { qq: '20002' } },
+        { type: 'face', data: { id: '14' } },
+        { type: 'text', data: { text: ' /吃什么 晚' } }
+      ]
+    }),
+    { type: 'plan', mealType: 'dinner', raw: '晚', hasMedia: true }
+  );
+
+  const dir = makeTempDir(t);
+  const cfg = await openStore(dir);
+  cfg.save({ enabled: true, allowedPrivateUsers: ['60002'] });
+  const ps = new HealthPlannerStore(dir);
+  ps.upsertProfile('60002', { userName: '小陈' }, {
+    sex: 'male', age: 25, heightCm: 175, weightKg: 70, goal: 'maintain', activityLevel: 'moderate', dietStyle: 'balanced'
+  });
+  const svc = new HealthPlannerService(ps, cfg);
+  const due = svc.resolveDueSlotsForUser({ push: { mode: 'meals' } }, 5, { breakfast: '08:00', lunch: '12:00', dinner: '23:55' });
+  assert.equal(due.length, 1);
+  assert.equal(due[0].slotKey, 'dinner');
+  assert.equal(due[0].wrappedMidnight, true);
+
+  // 图片方案发送失败（非会话失效）自动退回纯文本方案
+  const sent = [];
+  const cmds = new HealthPlannerCommands(cfg, svc, {
+    onebot: async (action, params) => {
+      if (params.message?.some(s => s.type === 'image')) throw new Error('OneBot 调用失败（图片发送失败）');
+      sent.push({ action, params });
+      return {};
+    }
+  });
+  await cmds.sendReply({ message_type: 'private', user_id: '60002' }, '今日方案纯文本兜底', Buffer.from([1, 2, 3]), false);
+  assert.match(sent.at(-1).params.message.at(-1).data.text, /今日方案纯文本兜底/);
+  svc.close();
+});
+
+test('HealthPlannerCommands 优先使用 PUBLIC_ORIGIN 域名而非 consolePublicUrl', async t => {
+  const dir = makeTempDir(t);
+  const cfg = await openStore(dir);
+  cfg.save({
+    enabled: true,
+    consolePublicUrl: 'http://legacy-host.local:3080',
+    allowedPrivateUsers: ['60003']
+  });
+  const ps = new HealthPlannerStore(dir);
+  const sent = [];
+  const onebot = async (action, params) => {
+    sent.push({ action, params });
+    return {};
+  };
+  const svc = new HealthPlannerService(ps, cfg, { onebot });
+  svc.configure({ enabled: true });
+  const cmds = new HealthPlannerCommands(cfg, svc, {
+    onebot,
+    dataDir: dir,
+    publicOrigin: 'https://domain.example.com/'
+  });
+
+  cmds.receive({
+    post_type: 'message',
+    message_type: 'private',
+    self_id: '99999',
+    user_id: '60003',
+    message_id: 201,
+    sender: { nickname: '域名测试' },
+    message: [{ type: 'text', data: { text: '/健康 同步' } }]
+  });
+  await Promise.all([...cmds.jobs]);
+  const syncMsgs = sent
+    .filter(item => item.action === 'send_private_msg')
+    .map(item => item.params.message.map(s => s.data?.text || '').join(''));
+  assert.match(syncMsgs[0], /服务器地址：https:\/\/domain\.example\.com/);
+  assert.doesNotMatch(syncMsgs[0], /legacy-host\.local/);
+  assert.equal(syncMsgs[1], 'https://domain.example.com');
+
+  // 无 publicOrigin 时回退到 consolePublicUrl
+  const fallbackCmds = new HealthPlannerCommands(cfg, svc, { onebot, dataDir: dir, publicOrigin: '' });
+  assert.equal(fallbackCmds.publicBaseUrl(), 'http://legacy-host.local:3080');
+  svc.close();
 });

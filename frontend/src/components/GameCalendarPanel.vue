@@ -192,8 +192,8 @@ watch(() => c.state.authenticated, auth => { if (auth) void c.loadGameCalendar()
           <template v-else>可点击上方「同步官方最新活动」拉取国服官网最新公告</template>
           <span v-if="calendar.lastSyncError" class="error-inline"> · {{ calendar.lastSyncError }}</span>
         </span>
-        <button type="button" class="primary" :disabled="c.state.busy.gameCalendar" @click="c.saveGameCalendarSettings(false)">
-          {{ c.state.busy.gameCalendar ? '保存中…' : '保存插件设置 ↗' }}
+        <button type="button" class="primary" :disabled="c.state.busy.gameCalendarSettings" @click="c.saveGameCalendarSettings(false)">
+          {{ c.state.busy.gameCalendarSettings ? '保存中…' : '保存插件设置 ↗' }}
         </button>
       </div>
     </article>
@@ -269,7 +269,7 @@ watch(() => c.state.authenticated, auth => { if (auth) void c.loadGameCalendar()
           <span>启用此兑换码（停用或已过期的兑换码不会展示在群聊卡片中）</span>
         </label>
         <div class="form-actions">
-          <button type="submit" class="primary" :disabled="c.state.busy.gameCalendarCode">
+          <button type="submit" class="primary" :disabled="c.state.busy.gameCalendarEdit">
             {{ state.codeEditId ? '保存修改' : '+ 添加兑换码' }}
           </button>
         </div>
@@ -343,7 +343,7 @@ watch(() => c.state.authenticated, auth => { if (auth) void c.loadGameCalendar()
           <textarea v-model="state.activityDraft.summary" rows="3" maxlength="300" placeholder="简要说明活动奖励或注意事项" />
         </label>
         <div class="form-actions">
-          <button type="submit" class="primary" :disabled="c.state.busy.gameCalendarActivity">
+          <button type="submit" class="primary" :disabled="c.state.busy.gameCalendarEdit">
             {{ state.activityEditId ? '保存修改' : '+ 添加活动日程' }}
           </button>
         </div>

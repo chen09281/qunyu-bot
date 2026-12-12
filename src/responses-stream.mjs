@@ -1,4 +1,5 @@
 import { publicImageUrl } from './images.mjs';
+import { readChunkWithIdleTimeout } from './chat-stream.mjs';
 // Translate Responses API output into the chat shape used by the document and reply pipeline.
 export function normalizeResponses(data) {
   if (!data || data.error || ['failed', 'cancelled'].includes(data.status)) throw Error('上游 Responses 请求失败');
@@ -18,7 +19,7 @@ export function normalizeResponses(data) {
   return { ...(searches || sources.size ? { webSearch: { calls: searches, sources: [...sources.values()] } } : {}), choices: [{ message: { role: 'assistant', content, ...(tool_calls.length ? { tool_calls } : {}) }, finish_reason: data.status === 'incomplete' ? 'length' : tool_calls.length ? 'tool_calls' : 'stop' }],
     ...(data.usage ? { usage: { prompt_tokens: data.usage.input_tokens, completion_tokens: data.usage.output_tokens, total_tokens: data.usage.total_tokens, prompt_tokens_details: data.usage.input_tokens_details, completion_tokens_details: data.usage.output_tokens_details } } : {}) };
 }
-export async function readResponsesResponse(response, { onDelta = () => {}, ensure = () => {} } = {}) {
+export async function readResponsesResponse(response, { onDelta = () => {}, ensure = () => {}, idleTimeoutMs = 300_000 } = {}) {
   const stream = /text\/event-stream/i.test(response.headers.get('content-type') || '');
   const reader = response.body.getReader(), decoder = new TextDecoder();
   let pending = '', lines = [], bytes = 0, retained = 0, result, sawText = false; const chunks = [];
@@ -45,7 +46,7 @@ export async function readResponsesResponse(response, { onDelta = () => {}, ensu
   }
   try {
     while (!result) {
-      ensure(); const { done, value } = await reader.read(); ensure(); if (done) break;
+      ensure(); const { done, value } = await readChunkWithIdleTimeout(reader, idleTimeoutMs); ensure(); if (done) break;
       if (!stream) { bytes += value.length; if (bytes > 16 * 1024 * 1024) throw Error('上游非流式响应超过 16 MiB'); chunks.push(value); continue; }
       pending += decoder.decode(value, { stream: true }); let at;
       while (!result && (at = pending.indexOf('\n')) !== -1) { line(pending.slice(0, at).replace(/\r$/, '')); pending = pending.slice(at + 1); }

@@ -20,7 +20,7 @@ ARG PIP_INDEX_URL=https://pypi.org/simple
 RUN /opt/link-parser/bin/pip install --no-cache-dir -r requirements-parser.txt
 ARG CHROMIUM_ALPINE_MIRROR=
 RUN if [ -n "$CHROMIUM_ALPINE_MIRROR" ]; then sed -i "s|https://[^/]*/alpine|${CHROMIUM_ALPINE_MIRROR%/}|g" /etc/apk/repositories; fi \
-    && apk add --no-cache chromium
+    && apk add --no-cache chromium xvfb
 COPY --chown=node:node package.json ./
 COPY --chown=node:node src ./src
 COPY --from=frontend-build --chown=node:node /app/node_modules ./node_modules

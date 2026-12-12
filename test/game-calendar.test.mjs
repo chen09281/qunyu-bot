@@ -193,3 +193,61 @@ test('前端控制台路由支持跳转至游戏兑换码与日历插件和模�
   assert.equal(c.state.modelTab, 'usage');
 });
 
+test('高冲突裸词要求 / 或 # 前缀、兼容表情与引用、停用仅响应明确前缀并支持定时同步', async () => {
+  assert.equal(gameCalendarCommand({ self_id: 10001, message: [{ type: 'text', data: { text: '今天有什么活动' } }] }), null);
+  assert.equal(gameCalendarCommand({ self_id: 10001, message: [{ type: 'text', data: { text: '日历' } }] }), null);
+  assert.equal(gameCalendarCommand({ self_id: 10001, message: [{ type: 'text', data: { text: '卡池 怎么样' } }] }), null);
+  assert.deepEqual(
+    gameCalendarCommand({ self_id: 10001, message: [{ type: 'text', data: { text: '/活动 鸣潮' } }] }),
+    { mode: 'calendar', keyword: '活动', arg: '鸣潮' }
+  );
+  assert.deepEqual(
+    gameCalendarCommand({
+      self_id: 10001,
+      message: [
+        { type: 'reply', data: { id: '777' } },
+        { type: 'at', data: { qq: '20002' } },
+        { type: 'face', data: { id: '14' } },
+        { type: 'text', data: { text: ' #日历 绝区零' } }
+      ]
+    }),
+    { mode: 'calendar', keyword: '日历', arg: '绝区零' }
+  );
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-bot-game-cal-reg-'));
+  try {
+    const store = await openStore(dir, 'password123');
+    store.save({ enabled: true, allowedGroups: [{ id: '123456', ds: true, video: true, scheduledChat: true }] });
+    let clock = 200000;
+    const sent = [];
+    const service = new GameCalendarService(dir, store, { now: () => clock });
+    service.configure({ enabled: false, renderCard: false, autoSync: true });
+    const commands = new GameCalendarCommands(store, service, {
+      now: () => clock,
+      onebot: async (action, payload) => { sent.push({ action, payload }); return { message_id: 1 }; }
+    });
+
+    // 关闭时：无前缀的“兑换码”放行给常规聊天；有前缀的 /兑换码 返回明确的关闭提示
+    assert.equal(commands.receive({
+      post_type: 'message', message_type: 'group', self_id: 10001, group_id: 123456, user_id: 20002, message_id: 1,
+      message: [{ type: 'text', data: { text: '兑换码' } }]
+    }), null);
+    const disabledRes = commands.receive({
+      post_type: 'message', message_type: 'group', self_id: 10001, group_id: 123456, user_id: 20002, message_id: 2,
+      message: [{ type: 'text', data: { text: '/兑换码' } }]
+    });
+    assert.equal(disabledRes.accepted, true);
+    assert.equal(disabledRes.disabledNotice, true);
+    await Promise.all([...commands.jobs]);
+    assert.match(sent.at(-1).payload.message.at(-1).data.text, /已在后台关闭/);
+
+    service.start();
+    assert.ok(service.timer);
+    service.close();
+    assert.equal(service.timer, null);
+    commands.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+

@@ -53,14 +53,27 @@ async function toggleEnabled() {
 
 async function saveConfig() {
   try {
+    const payload = {
+      enabled: Boolean(config.value.enabled),
+      defaultCharacterId: String(config.value.defaultCharacterId || ''),
+      emotionScopeMode: config.value.emotionScopeMode === 'group-member' ? 'group-member' : 'group',
+      groupBindings: config.value.groupBindings || {},
+      ...( (!c.state.role || c.state.role === 'owner') ? { userBindings: config.value.userBindings || {} } : {}),
+      ...(config.value.characterParams && typeof config.value.characterParams === 'object'
+        ? { characterParams: config.value.characterParams }
+        : {})
+    };
     const updated = await c.api('tavern/config', {
       method: 'PUT',
-      body: JSON.stringify(config.value)
+      body: JSON.stringify(payload)
     });
     config.value = { emotionScopeMode: 'group', ...updated };
     c.notify('酒馆配置已保存');
+    return true;
   } catch (err) {
     c.notify(err.message, true);
+    await loadData();
+    return false;
   }
 }
 
@@ -104,8 +117,9 @@ async function removeUserBinding(uid) {
 
 async function setDefault(id) {
   config.value.defaultCharacterId = id;
-  await saveConfig();
-  await loadData();
+  if (await saveConfig()) {
+    await loadData();
+  }
 }
 
 async function loadEmotions(id) {
@@ -360,7 +374,7 @@ onMounted(() => {
             <small v-if="!Object.keys(config.groupBindings || {}).length" class="tip-text">未配置时使用全局默认角色</small>
           </div>
         </div>
-        <div class="binding-col">
+        <div v-if="!c.state.role || c.state.role === 'owner'" class="binding-col">
           <h4>私聊专属角色绑定</h4>
           <div class="binding-form">
             <input v-model="bindUserId" type="text" placeholder="输入用户 QQ" />

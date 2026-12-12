@@ -25,14 +25,35 @@ export const socialPlatforms = [
   { id: 'tieba', name: '百度贴吧', domains: ['tieba.baidu.com'], video: false },
   { id: 'wechat', name: '微信公众号', domains: ['mp.weixin.qq.com'], video: false }
 ];
+const twitterMirrorDomains = ['fxtwitter.com', 'vxtwitter.com', 'fixupx.com', 'fixvx.com', 'twittpr.com', 'girlcockx.com', 'xcancel.com'];
+const twitterTrackingParams = /^(?:utm_|spm|share_source|share_medium|share_from|vd_source|s|t|ref_src|ref_url)$/i;
+const trackingParams = /^(?:utm_|spm|share_source|share_medium|share_from|vd_source)/i;
+const stripZeroWidth = value => String(value ?? '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '');
+
 export function socialLink(value) {
-  if (typeof value !== 'string' || value.length > 4096 || /[\x00-\x20]/.test(value)) return null;
+  if (typeof value !== 'string' || value.length > 4096) return null;
+  value = stripZeroWidth(value);
+  if (!value || /[\x00-\x20]/.test(value)) return null;
   let url; try { url = new URL(value); } catch { return null; }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port) return null;
   const host = url.hostname.toLowerCase();
-  const platform = socialPlatforms.find(p => p.domains.some(domain => host === domain || host.endsWith(`.${domain}`)));
+  const strippedMirror = host.replace(/^(?:www|m|mobile|d|g)\./, '');
+  const isTwitterMirror = twitterMirrorDomains.some(domain => strippedMirror === domain);
+  let platform = socialPlatforms.find(p => p.domains.some(domain => host === domain || host.endsWith(`.${domain}`)));
+  if (!platform && isTwitterMirror) {
+    if (!/^\/(?:[^/]+\/status(?:es)?|i(?:\/web)?\/status)\/\d{1,25}(?:\/(?:photo|video)\/\d+)?(?:\/(?:quotes|retweets|likes|analytics|replies|history))?\/?$/i.test(url.pathname)) return null;
+    platform = socialPlatforms.find(p => p.id === 'twitter');
+  }
   if (!platform || !url.pathname.replaceAll('/', '')) return null;
-  if (platform.id === 'bilibili' && (host === 'bilibili.com' || host.endsWith('.bilibili.com'))) {
+  if (platform.id === 'twitter') {
+    const statusMatch = url.pathname.match(/^\/((?:[^/]+\/status(?:es)?|i(?:\/web)?\/status)\/\d{1,25}(?:\/(?:photo|video)\/\d+)?)(?:\/(?:quotes|retweets|likes|analytics|replies|history))?\/?$/i)
+      || url.pathname.match(/^\/((?:[^/]+\/status(?:es)?|i(?:\/web)?\/status)\/\d{1,25}(?:\/(?:photo|video)\/\d+)?)(?:[^\da-zA-Z/_-].*)?$/i);
+    if (statusMatch) {
+      url = new URL(`https://${host === 't.co' ? 't.co' : 'x.com'}/${statusMatch[1]}${url.search}`);
+    } else if (isTwitterMirror) {
+      return null;
+    }
+  } else if (platform.id === 'bilibili' && (host === 'bilibili.com' || host.endsWith('.bilibili.com'))) {
     const dynamicId = (host === 't.bilibili.com' ? url.pathname.match(/^\/(\d{5,25})\/?$/)?.[1] : '')
       || url.pathname.match(/^\/(?:opus|dynamic)\/(\d{5,25})\/?$/)?.[1]
       || (/^\/(?:opus|dynamic)\/?$/.test(url.pathname) ? url.searchParams.get('dynamic_id') || url.searchParams.get('id') : '');
@@ -47,14 +68,31 @@ export function socialLink(value) {
   }
   url.hash = '';
   // Tracking parameters are not part of the identity; retain access/signature tokens needed by XHS etc.
-  for (const key of [...url.searchParams.keys()]) if (/^(utm_|spm|share_source|share_medium|share_from|vd_source)/i.test(key)) url.searchParams.delete(key);
+  const dropParam = platform.id === 'twitter' ? twitterTrackingParams : trackingParams;
+  for (const key of [...url.searchParams.keys()]) if (dropParam.test(key)) url.searchParams.delete(key);
   return { url: url.href, platform: platform.id, name: platform.name };
 }
 export function extractSocialLinks(event) {
   const links = new Map();
+  const addValue = (value, depth) => {
+    let cleanValue = stripZeroWidth(value).replace(/[)\]}>.,!?;:]+$/, '');
+    const dynamicId = cleanValue.match(/^bilibili:\/\/(?:opus|dynamic|following\/detail)\/(\d{5,25})(?:[/?#]|$)/i)?.[1];
+    if (dynamicId) cleanValue = `https://t.bilibili.com/${dynamicId}`;
+    const appId = cleanValue.match(/^bilibili:\/\/video\/(BV[\da-zA-Z]{10}|(?:av)?\d+)(?:[/?#]|$)/i)?.[1];
+    if (appId) cleanValue = `https://www.bilibili.com/video/${/^\d+$/.test(appId) ? `av${appId}` : appId}`;
+    const link = socialLink(cleanValue);
+    if (link) links.set(link.url, link);
+    else {
+      // Unwrap encoded destinations locally; never fetch QQ launchers or execute card scripts.
+      try {
+        const wrapper = new URL(cleanValue);
+        for (const key of ['url', 'target', 'jumpUrl', 'qqdocurl']) scan(wrapper.searchParams.get(key), depth + 1);
+      } catch {}
+    }
+  };
   const scan = (text, depth = 0) => {
-    if (typeof text !== 'string' || text.length > 20000 || depth > 3 || links.size >= 3) return;
-    text = text.replaceAll('\\/', '/').replace(/&amp;|&#38;|&#x26;/gi, '&').replace(/&quot;/g, '"');
+    if (typeof text !== 'string' || text.length > 65536 || depth > 3 || links.size >= 3) return;
+    text = stripZeroWidth(text).replaceAll('\\/', '/').replace(/&amp;|&#38;|&#x26;/gi, '&').replace(/&quot;/g, '"');
     if (/^[\w+.-]+:\/\//.test(text)) {
       try {
         const wrapper = new URL(text);
@@ -62,20 +100,13 @@ export function extractSocialLinks(event) {
       } catch {}
     }
     for (const match of text.matchAll(/(?:https?:\/\/|bilibili:\/\/(?:video|opus|dynamic|following\/detail)\/)[^\s<>"'\\\u3000-\u303f\uff00-\uffef]+/gi)) {
-      let value = match[0].replace(/[)\]}>.,!?;:]+$/, '');
-      const dynamicId = value.match(/^bilibili:\/\/(?:opus|dynamic|following\/detail)\/(\d{5,25})(?:[/?#]|$)/i)?.[1];
-      if (dynamicId) value = `https://t.bilibili.com/${dynamicId}`;
-      const appId = value.match(/^bilibili:\/\/video\/(BV[\da-zA-Z]{10}|(?:av)?\d+)(?:[/?#]|$)/i)?.[1];
-      if (appId) value = `https://www.bilibili.com/video/${/^\d+$/.test(appId) ? `av${appId}` : appId}`;
-      const link = socialLink(value);
-      if (link) links.set(link.url, link);
-      else {
-        // Unwrap encoded destinations locally; never fetch QQ launchers or execute card scripts.
-        try {
-          const wrapper = new URL(value);
-          for (const key of ['url', 'target', 'jumpUrl', 'qqdocurl']) scan(wrapper.searchParams.get(key), depth + 1);
-        } catch {}
-      }
+      addValue(match[0], depth);
+      if (links.size >= 3) return;
+    }
+    const bareTwitterHosts = '(?:x\\.com|twitter\\.com|fxtwitter\\.com|vxtwitter\\.com|fixupx\\.com|fixvx\\.com|twittpr\\.com|girlcockx\\.com|xcancel\\.com)';
+    const barePattern = new RegExp(`(?<![\\w.@:/-])(?:(?:www|m|mobile|d|g)\\.)?(?:${bareTwitterHosts}\\/(?:[^/\\s]+\\/status(?:es)?|i(?:\\/web)?\\/status)\\/\\d{1,25}|t\\.co\\/[A-Za-z0-9]+)[^\\s<>"'\\\\\\u3000-\\u303f\\uff00-\\uffef]*`, 'gi');
+    for (const match of text.matchAll(barePattern)) {
+      addValue(`https://${match[0]}`, depth);
       if (links.size >= 3) return;
     }
     if (!/^https?:\/\//i.test(text) && /(?:https?|bilibili)%(?:25){0,2}3a/i.test(text)) {
@@ -110,17 +141,35 @@ export function extractSocialLinks(event) {
     // Preview images and application icons are not share destinations.
     for (const key of Object.keys(value)) if (!/^(preview|icon|avatar|cover|qqdocurl|jumpurl|url)$/i.test(key)) walk(value[key], depth + 1, bilibili);
   };
-  let segments = messageSegments(event.message);
-  if (!segments.length) segments = messageSegments(event.raw_message);
-  for (const segment of segments) {
-    if (segment.type === 'text') scan(segment.data?.text);
-    if (['json', 'xml'].includes(segment.type)) {
-      const data = segment.data?.data;
-      if (typeof data !== 'string' || data.length > 20000) continue;
-      if (segment.type === 'xml') scan(data);
-      else { try { walk(JSON.parse(data)); } catch {} }
+  const scanSegments = segments => {
+    for (const segment of segments) {
+      if (segment.type === 'text') scan(segment.data?.text);
+      else if (segment.type === 'share') {
+        for (const key of ['url', 'jumpUrl', 'qqdocurl', 'content', 'title']) scan(segment.data?.[key]);
+      } else if (segment.type === 'markdown') {
+        const md = segment.data?.content ?? segment.data?.text;
+        if (typeof md === 'string') scan(md);
+        else if (md && typeof md === 'object') walk(md);
+      } else if (segment.type === 'xml') {
+        const data = segment.data?.data;
+        if (typeof data === 'string' && data.length <= 65536) scan(data);
+      } else if (segment.type === 'json') {
+        const data = segment.data?.data ?? segment.data;
+        if (typeof data === 'string') {
+          if (data.length <= 65536) {
+            try { walk(JSON.parse(data)); } catch {}
+          }
+        } else if (data && typeof data === 'object') {
+          walk(data);
+        }
+      }
+      if (links.size >= 3) break;
     }
-    if (links.size >= 3) break;
+  };
+  const segments = messageSegments(event.message);
+  if (segments.length) scanSegments(segments);
+  if (!links.size && typeof event.raw_message === 'string' && event.raw_message) {
+    scanSegments(messageSegments(event.raw_message));
   }
   return [...links.values()];
 }
@@ -250,6 +299,25 @@ export class LinkParser {
       this.controllers.delete(controller); try { rmSync(cookieSnapshot, { force: true }); } catch {}
     }
   }
+  async lookupBilibiliUser(query, config, options = {}) {
+    const cleanQuery = String(query || '').trim().slice(0, 200);
+    if (!cleanQuery) throw new Error('请提供要查询的 B 站 UP 主昵称、UID 或主页链接');
+    options.signal?.throwIfAborted();
+    const id = randomUUID(), controller = new AbortController(), abort = () => controller.abort();
+    const cookieSnapshot = join(this.cookieTaskDir, `${id}.txt`);
+    this.controllers.add(controller); options.signal?.addEventListener('abort', abort, { once: true });
+    try {
+      const cookieFile = this.cookies.snapshot('bilibili', cookieSnapshot);
+      const timeout = Math.min(Number(config?.linkTimeoutSeconds) || 30, 30);
+      const result = await this.worker({ action: 'bilibili_user', query: cleanQuery, cookieFile },
+        { signal: controller.signal, timeout });
+      options.signal?.throwIfAborted();
+      return result;
+    } finally {
+      options.signal?.removeEventListener('abort', abort);
+      this.controllers.delete(controller); try { rmSync(cookieSnapshot, { force: true }); } catch {}
+    }
+  }
   async downloadBilibiliAudio(link, config, options = {}) {
     if (socialLink(link.url)?.platform !== 'bilibili') throw new Error(failures.unsupported);
     options.signal?.throwIfAborted();
@@ -287,17 +355,20 @@ export class LinkParser {
     const cleanup = () => { try { rmSync(dir, { recursive: true, force: true }); } catch {} };
     try {
       const cookieFile = this.cookies.snapshot(link.platform, cookieSnapshot);
-      const result = await this.worker({ action: 'parse', url: link.url, platform: link.platform, video: socialPlatforms.find(p => p.id === link.platform)?.video,
+      const result = await this.worker({ action: 'parse', serializeVideo: true, url: link.url, platform: link.platform, video: socialPlatforms.find(p => p.id === link.platform)?.video,
         allowVideo, directory: dir, maxBytes: config.linkMaxVideoMB * 1024 * 1024, maxDuration: config.linkMaxDuration,
         proxyUrl: link.platform === 'twitter' ? config.linkTwitterProxyUrl || '' : '',
         cookieFile }, { signal: controller.signal, timeout: config.linkTimeoutSeconds, cwd: dir });
+      if (!lstatSync(dir).isDirectory() || (!allowVideo && result.video)) throw new Error(failures.output);
       if (Array.isArray(result.images) && result.images.length > maxLinkImages) throw new Error(failures.output);
       const files = [...(result.video ? [result.video] : []), ...(Array.isArray(result.images) ? result.images : [])];
       let total = 0;
+      const outputs = new Map();
       const media = files.map(name => {
         if (typeof name !== 'string' || !/^(?:video\.mp4|image-\d+\.(?:jpg|png|webp))$/.test(name)) throw new Error(failures.output);
         const path = join(dir, name), info = lstatSync(path);
         if (!info.isFile() || info.isSymbolicLink() || !info.size) throw new Error(failures.output);
+        outputs.set(name, info);
         total += info.size;
         if (total > config.linkMaxVideoMB * 1024 * 1024) throw new Error(failures.size);
         return { type: name.startsWith('video') ? 'video' : 'image', ...(options.includeLocalFiles ? { localFile: pathToFileURL(path).href } : {}), file: pathToFileURL(this.napcatMediaDir ? join(this.napcatMediaDir, id, name) : path).href, bytes: info.size };
@@ -309,12 +380,34 @@ export class LinkParser {
       if (result.card === 'card.png') {
         const path = join(dir, 'card.png'), info = lstatSync(path);
         if (info.isFile() && !info.isSymbolicLink() && info.size > 0 && info.size <= 10 * 1024 * 1024) {
+          outputs.set('card.png', info);
           card = { file: pathToFileURL(this.napcatMediaDir ? join(this.napcatMediaDir, id, 'card.png') : path).href, bytes: info.size };
         }
       }
       const imageSizes = Array.isArray(result.imageSizes) ? result.imageSizes.slice(0, maxLinkImages) : [];
+      const rawTimings = result.timings && typeof result.timings === 'object' ? result.timings : null;
+      const timings = rawTimings ? {
+        ...(typeof rawTimings.mode === 'string' ? { mode: rawTimings.mode.slice(0, 32) } : {}),
+        ...(['metaMs', 'videoWaitMs', 'downloadMs', 'muxMs', 'cardMs'].reduce((acc, key) => (
+          Number.isFinite(rawTimings[key]) && rawTimings[key] >= 0 ? { ...acc, [key]: Math.round(rawTimings[key]) } : acc
+        ), {}))
+      } : null;
       options.signal?.throwIfAborted();
-      return { title, description, author, media, bytes: total, card, imageSizes, cleanup };
+      // Drop source videos, avatars and intermediate files before retaining the result.
+      for (const name of readdirSync(dir)) {
+        if (!outputs.has(name)) rmSync(join(dir, name), { recursive: true, force: true });
+      }
+      const isAvailable = () => {
+        try {
+          if (!lstatSync(dir).isDirectory()) return false;
+          for (const [name, original] of outputs) {
+            const file = lstatSync(join(dir, name));
+            if (!file.isFile() || file.size !== original.size || file.ino !== original.ino || file.mtimeMs !== original.mtimeMs) return false;
+          }
+          return true;
+        } catch { return false; }
+      };
+      return { title, description, author, media, bytes: total, card, imageSizes, ...(timings ? { timings } : {}), cleanup, isAvailable };
     } catch (error) { cleanup(); throw error; }
     finally {
       options.signal?.removeEventListener('abort', abort);

@@ -66,12 +66,63 @@ test('健康中心聚合异常、回退、待投递和解析器状态，并缓�
   let parserCalls = 0;
   const subscriptions = { status: () => ({ active: false, entries: [
     { id: 'a', name: 'B 作者', type: 'bilibili', source: '1', enabled: true, state: 'degraded', lastReadAt: '2026-11-04T01:00:00.000Z', nextCheckAt: '2026-11-04T01:10:00.000Z', lastError: '', lastWarning: '', pending: 1, failures: 0, lastFailureStage: '', unauthorizedGroups: [], lastFallbacks: ['bilibili-official-dynamic'], lastChannels: feed.channels },
-    { id: 'b', name: '抖音作者', type: 'douyin', source: '2', enabled: true, state: 'error', lastReadAt: '2026-11-03T01:00:00.000Z', nextCheckAt: '2026-11-04T01:05:00.000Z', lastError: '读取失败', lastWarning: '', pending: 2, failures: 3, lastFailureStage: 'reading', unauthorizedGroups: [], lastFallbacks: [], lastChannels: [] },
+    { id: 'b', name: '抖音作者', type: 'douyin', source: '2', enabled: true, state: 'error', lastReadAt: '2026-11-03T01:00:00.000Z', nextCheckAt: '2026-11-04T01:05:00.000Z', lastError: '读取失败', lastReadFailed: true, lastWarning: '', pending: 2, failures: 3, lastFailureStage: 'reading', unauthorizedGroups: [], lastFallbacks: [], lastChannels: [{ channel: 'douyin', transport: 'official', ok: false }, { channel: 'douyin', transport: 'rsshub', ok: false }] },
   ] }) };
   const health = new HealthCenter(subscriptions, null, { status: () => ({ activeIncidents: 1 }) }, { parserStatus: async () => { parserCalls++; return { available: true, detail: '解析器已就绪', platforms: [] }; } });
   const first = await health.status(), second = await health.status();
   assert.equal(first.summary.sources, 2); assert.equal(first.summary.abnormal, 1); assert.equal(first.summary.pending, 3); assert.equal(first.state, 'error');
-  assert.equal(first.channels.find(channel => channel.id === 'rsshub').state, 'degraded'); assert.equal(first.channels.find(channel => channel.id === 'douyin').state, 'error');
+  assert.equal(first.channels.find(channel => channel.id === 'rsshub').state, 'error'); assert.equal(first.channels.find(channel => channel.id === 'douyin').state, 'error');
+  assert.equal(first.sources[1].lastReadFailed, true);
+  assert.equal(first.channels.find(channel => channel.id === 'rsshub').attempts.length, 4);
   assert.equal(first.parser.available, true); assert.equal(parserCalls, 1); assert.equal(second.parser.available, true);
   await health.status({ refreshParser: true }); assert.equal(parserCalls, 2);
+});
+
+test('RSSHub 状态按本轮每来源成败聚合，不受别来源或历史回退污染', async () => {
+  const entries = [
+    { id: 'bili', type: 'bilibili', enabled: true, pending: 0, lastChannels: [{ transport: 'rsshub', ok: false }, { transport: 'official', ok: true, fallbackUsed: true }], lastFallbacks: ['bilibili-official-dynamic'] },
+    { id: 'douyin', type: 'douyin', enabled: true, pending: 0, lastReadFailed: true, lastError: '读取失败', lastChannels: [{ transport: 'official', ok: false }, { transport: 'rsshub', ok: false }], lastFallbacks: [] }
+  ];
+  const center = new HealthCenter({ status: () => ({ active: false, entries }) }, null, { status: () => ({}) }, { parserStatus: async () => ({ available: true }) });
+  const rsshub = async () => (await center.status()).channels.find(item => item.id === 'rsshub');
+  assert.equal((await rsshub()).state, 'error');
+  entries[1].lastChannels = [{ transport: 'official', ok: false }, { transport: 'rsshub', ok: true, fallbackUsed: true }];
+  entries[1].lastReadFailed = false; entries[1].lastError = ''; entries[1].lastFallbacks = ['douyin-rsshub'];
+  assert.equal((await rsshub()).state, 'degraded');
+  assert.equal((await center.status()).sources[1].state, 'degraded');
+  entries[0].lastChannels = [{ transport: 'rsshub', ok: true }]; entries[0].lastFallbacks = [];
+  entries[1].lastChannels = [{ transport: 'official', ok: true }]; entries[1].lastFallbacks = [];
+  assert.equal((await rsshub()).state, 'ok');
+  entries[0].enabled = false;
+  entries[1].lastReadAt = '2026-11-18T01:00:00.000Z';
+  const untested = await rsshub();
+  assert.equal(untested.state, 'unknown');
+  assert.equal(untested.lastSuccessAt, null);
+});
+
+test('主线路成功时间与任意线路成功时间分开，活跃来源去重统计', async () => {
+  const entries = [
+    { id: 'bili', type: 'bilibili', enabled: true, pending: 2, lastReadAt: '2026-11-04T02:00:00.000Z',
+      lastReadSuccessByTransport: { rsshub: '2026-11-03T01:00:00.000Z', official: '2026-11-04T02:00:00.000Z' },
+      dimensions: { reading: { state: 'degraded', readChannels: [{ transport: 'rsshub', ok: false }, { transport: 'official', ok: true, fallbackUsed: true }] } } },
+    { id: 'douyin', type: 'douyin', enabled: true, pending: 1, lastReadFailed: true, lastError: '读取失败',
+      lastChannels: [{ transport: 'official', ok: false }, { transport: 'rsshub', ok: false }] },
+    { id: 'disabled', type: 'bilibili', enabled: false, pending: 9, lastReadFailed: true, lastError: '旧错误' }
+  ];
+  const center = new HealthCenter({ status: () => ({ active: false, entries }) }, null, { status: () => ({}) }, { parserStatus: async () => ({ available: true }) });
+  const status = await center.status(), rsshub = status.channels.find(channel => channel.id === 'rsshub');
+  assert.deepEqual([status.summary.sources, status.summary.activeSources, status.summary.abnormal, status.summary.warnings, status.summary.pending], [3, 2, 1, 1, 3]);
+  assert.equal(rsshub.primaryLastSuccessAt, '2026-11-03T01:00:00.000Z');
+  assert.equal(rsshub.anyLastSuccessAt, '2026-11-04T02:00:00.000Z');
+  assert.equal(rsshub.lastSuccessAt, rsshub.primaryLastSuccessAt);
+  assert.equal(rsshub.fallbackSources, 1);
+  assert.equal(rsshub.unavailableSources, 1);
+  assert.equal(status.sources[0].lastChannels.length, 2);
+  entries[0].dimensions.reading = { state: 'ok', readChannels: [{ transport: 'rsshub', ok: true }] };
+  entries[1].lastReadFailed = false;
+  entries[1].lastError = '';
+  entries[1].lastChannels = [{ transport: 'official', ok: true }];
+  const recovered = await center.status();
+  assert.deepEqual([recovered.summary.abnormal, recovered.summary.warnings], [0, 0]);
+  assert.equal(recovered.channels.find(channel => channel.id === 'rsshub').sources, 1);
 });

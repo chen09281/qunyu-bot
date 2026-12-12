@@ -258,8 +258,202 @@ test('FunCommands 完整调度运势、喜报、语录、十连、骰娘、日�
   assert.match(sent.at(-1).params.message.at(-1).data.text, /群聊今日风向日报/);
   assert.match(sent.at(-1).params.message.at(-1).data.text, /讨论抽卡/);
 
-  // 停用娱乐插件后不再响应或拦截指令
+  // 停用娱乐插件后：不带斜杠前缀（包括 .r 与普通聊天）不拦截；明确 / # 指令给予友好关闭提示
   funStore.updateSettings({ enabled: false });
-  assert.equal(parseFunCommand(makeEvt(10, '普通聊天不应该触发')) , null);
-  assert.equal(cmds.receive(makeEvt(10, '/今日运势')), null);
+  assert.equal(parseFunCommand(makeEvt(10, '普通聊天不应该触发')), null);
+  assert.equal(cmds.receive(makeEvt(10, '.r 1d20')), null);
+  const disabledRes = await runCmd(makeEvt(11, '/今日运势'));
+  assert.equal(disabledRes.accepted, true);
+  assert.equal(disabledRes.disabledNotice, true);
+  assert.match(sent.at(-1).params.message.at(-1).data.text, /已在后台关闭/);
+
+  // 恢复启用后：兼容 QQ 表情与引用自动 @ 他人、同群按用户隔离锁、图片发送失败回退纯文本
+  funStore.updateSettings({ enabled: true });
+  assert.deepEqual(
+    parseFunCommand({
+      self_id: 10001,
+      message: [
+        { type: 'reply', data: { id: '500' } },
+        { type: 'at', data: { qq: '20002' } },
+        { type: 'face', data: { id: '14' } },
+        { type: 'text', data: { text: ' /今日运势' } }
+      ]
+    }),
+    { type: 'fortune' }
+  );
+  assert.deepEqual(
+    parseFunCommand({ self_id: 10001, message: '[CQ:face,id=14]/玩法' }),
+    { type: 'help', arg: '' }
+  );
+
+  // 同群并发锁按群+用户隔离：10002 发指令后，同群另一个成员 10008 立即发 /欧非榜 不应被 fun_busy 误拒
+  clock += 2000;
+  const resUserA = cmds.receive(makeEvt(12, '/欧非榜', { user_id: 10002 }));
+  const resUserB = cmds.receive(makeEvt(13, '/欧非榜', { user_id: 10008 }));
+  assert.equal(resUserA.accepted, true);
+  assert.equal(resUserB.accepted, true);
+  await Promise.all([...cmds.jobs]);
+
+  // 图片发送失败时（非 QQ 会话失效）自动降级发送纯文本
+  const origOnebot = cmds.onebot;
+  cmds.onebot = async (action, params, config, timeout) => {
+    if (params?.message?.some(s => s.type === 'image')) throw new Error('OneBot 调用失败（图片发送失败）');
+    return origOnebot(action, params, config, timeout);
+  };
+  await runCmd(makeEvt(14, '/语录'));
+  assert.match(sent.at(-1).params.message.at(-1).data.text, /金句王/);
+});
+
+test('群投票 /发起投票 /投票 /投票结果 /结束投票 与 /帮我选，且卧底 @ 投票不受影响', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'fun-poll-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const store = { config: { enabled: true, allowedGroups: ['10003'], allowedPrivateUsers: ['10002'] } };
+  const funStore = new FunStore(dir);
+  t.after(() => funStore.close());
+  const service = new FunService(funStore, { cardRenderer: null, askModel: async () => '【是】' });
+
+  const sent = [];
+  const onebot = async (action, params) => { sent.push({ action, params }); return { message_id: sent.length }; };
+  let clock = 200000;
+  const cmds = new FunCommands(store, service, { onebot, now: () => clock });
+  t.after(() => cmds.close());
+
+  const makeEvt = (id, text, extra = {}) => ({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 10001,
+    group_id: 10003,
+    user_id: 10002,
+    sender: { nickname: '阿明' },
+    message_id: id,
+    message: [{ type: 'text', data: { text } }],
+    ...extra
+  });
+  const runCmd = async evt => {
+    clock += 2000;
+    const res = cmds.receive(evt);
+    await Promise.all([...cmds.jobs]);
+    return res;
+  };
+  const lastText = () => sent.at(-1).params.message.at(-1).data.text;
+
+  const created = await runCmd(makeEvt(1, '/发起投票 午饭吃什么|面条|盖饭'));
+  assert.equal(created.accepted, true);
+  assert.equal(created.type, 'poll_create');
+  assert.match(lastText(), /投票已发起：午饭吃什么/);
+
+  await runCmd(makeEvt(2, '/投票 1'));
+  assert.match(lastText(), /已记录你的选择：「面条」/);
+
+  await runCmd(makeEvt(3, '/投票 2', { user_id: 10005 }));
+  assert.match(lastText(), /已记录你的选择：「盖饭」/);
+
+  await runCmd(makeEvt(4, '/投票结果'));
+  assert.match(lastText(), /进行中的投票：午饭吃什么/);
+  assert.match(lastText(), /共 2 票/);
+
+  await runCmd(makeEvt(5, '/结束投票'));
+  assert.match(lastText(), /投票已结束：午饭吃什么/);
+  assert.match(lastText(), /平票/);
+
+  // 结束后再投票应提示无进行中投票
+  await runCmd(makeEvt(6, '/投票 1'));
+  assert.match(lastText(), /没有进行中的投票/);
+
+  // 私聊：群投票明确提示仅支持群聊，/帮我选 仍可用
+  const priv = (id, text) => ({
+    post_type: 'message',
+    message_type: 'private',
+    self_id: 10001,
+    user_id: 10002,
+    sender: { nickname: '阿明' },
+    message_id: id,
+    message: [{ type: 'text', data: { text } }]
+  });
+  await runCmd(priv(7, '/发起投票 A|B'));
+  assert.match(lastText(), /群投票仅支持在群聊中发起/);
+
+  await runCmd(priv(8, '/帮我选 火锅|烧烤'));
+  assert.match(lastText(), /候选项：火锅 \/ 烧烤/);
+
+  await runCmd(makeEvt(9, '/帮我选 火锅|烧烤'));
+  assert.match(lastText(), /候选项：火锅 \/ 烧烤/);
+
+  // 卧底对局中的 /投票 @某人 仍走原有逻辑
+  await runCmd(makeEvt(10, '/卧底 开局'));
+  await runCmd(makeEvt(11, '/加入', { user_id: 10005 }));
+  await runCmd(makeEvt(12, '/加入', { user_id: 10006 }));
+  await runCmd(makeEvt(13, '/开始'));
+  assert.match(lastText(), /第 1 轮开始/);
+
+  await runCmd(makeEvt(14, '', {
+    message: [{ type: 'at', data: { qq: '10006' } }, { type: 'text', data: { text: ' /投票' } }]
+  }));
+  assert.match(lastText(), /已投票/);
+
+  // 对局进行中但没有群投票时，数字 /投票 不应被误当成群投票
+  await runCmd(makeEvt(15, '/投票 1'));
+  assert.match(lastText(), /谁是卧底对局中请使用「\/投票 @某人」/);
+
+  // gamesEnabled 关闭时群投票与帮我选都应给出明确提示
+  funStore.updateSettings({ gamesEnabled: false });
+  await runCmd(makeEvt(16, '/帮我选 A|B'));
+  assert.match(lastText(), /已在后台关闭/);
+  await runCmd(makeEvt(17, '/发起投票 A|B'));
+  assert.match(lastText(), /已在后台关闭/);
+  funStore.updateSettings({ gamesEnabled: true });
+});
+
+test('/玩法 优先发送帮助长图，失败回退文本；全套 6 张离线帮助海报尺寸与 CSP 自洽', async t => {
+  const { readFileSync: readUtf8 } = await import('node:fs');
+  const { botHelpImageSize } = await import('../src/command-utils.mjs');
+  const { helpImageSize } = await import('../src/checkin/help-image.mjs');
+  const { subscriptionHelpImageSize } = await import('../src/subscriptions/help-image.mjs');
+  const { tavernHelpImageSize } = await import('../src/tavern/help-image.mjs');
+  const { healthHelpImageSize } = await import('../src/health-planner/help-image.mjs');
+  const { funHelpImageSize } = await import('../src/fun/help-image.mjs');
+
+  const posters = [
+    ['../src/help-overview.html', botHelpImageSize, '/签到 帮助'],
+    ['../src/checkin/help.html', helpImageSize, '/签到 文档'],
+    ['../src/subscriptions/help.html', subscriptionHelpImageSize, '/订阅 游戏'],
+    ['../src/tavern/help.html', tavernHelpImageSize, '/酒馆 文档'],
+    ['../src/health-planner/help.html', healthHelpImageSize, '/健康 同步'],
+    ['../src/fun/help.html', funHelpImageSize, '/今日运势']
+  ];
+  for (const [rel, size, keyword] of posters) {
+    const html = readUtf8(new URL(rel, import.meta.url), 'utf8');
+    assert.match(html, /default-src 'none'/, `${rel} 必须设置离线 CSP`);
+    assert.match(html, new RegExp(`width:\\s*${size.width}px`), `${rel} 宽度应匹配`);
+    assert.match(html, new RegExp(`height:\\s*${size.height}px`), `${rel} 高度应匹配`);
+    assert.ok(html.includes(keyword), `${rel} 应包含核心指令 ${keyword}`);
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'fun-help-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const funStore = new FunStore(dir);
+  t.after(() => funStore.close());
+  const service = new FunService(funStore);
+  const sent = [];
+  let failImg = false;
+  let clock = 10000;
+  const cmds = new FunCommands({ config: { enabled: true, allowedGroups: ['10003'], allowedPrivateUsers: [] } }, service, {
+    now: () => clock,
+    onebot: async (action, params) => { sent.push({ action, params }); },
+    helpImage: { async create() { if (failImg) throw new Error('fail'); return 'base64://FUN_HELP'; }, cancel() {} }
+  });
+  t.after(() => cmds.close());
+
+  const evt = id => ({ post_type: 'message', message_type: 'group', self_id: 10001, group_id: 10003, user_id: 10002, message_id: id, message: [{ type: 'text', data: { text: '/玩法' } }] });
+  clock += 3000;
+  cmds.receive(evt(1));
+  await Promise.all([...cmds.jobs]);
+  assert.deepEqual(sent.at(-1).params.message, [{ type: 'image', data: { file: 'base64://FUN_HELP' } }]);
+
+  failImg = true;
+  clock += 3000;
+  cmds.receive(evt(2));
+  await Promise.all([...cmds.jobs]);
+  assert.match(sent.at(-1).params.message.at(-1).data.text, /群屿娱乐工坊指南/);
 });

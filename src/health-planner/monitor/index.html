@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>健康数据监看 · 管理后台</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='30' height='30' x='1' y='1' rx='7' fill='%23fff' stroke='%239b5636' stroke-width='2'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='Georgia,serif' font-size='18' fill='%239b5636'%3EH%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/health-monitor/monitor.css">
+  <script src="/health-monitor/monitor.js" defer></script>
+</head>
+<body>
+  <div class="page">
+    <header class="site-header">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">H</span><span>健康数据监看</span></div>
+      <a class="back-link" href="/#plugins/health-planner">返回管理后台 <span aria-hidden="true">↗</span></a>
+    </header>
+
+    <main>
+      <div class="intro">
+        <div>
+          <p class="eyebrow">PERSONAL HEALTH LOG</p>
+          <h1>每一天，都有迹可循。</h1>
+          <p class="intro-copy">对照每日热量目标、能量收支、Apple 健康同步与每餐明细。页面数据仅供管理员查看。</p>
+        </div>
+        <div class="intro-side"><span class="live-dot" aria-hidden="true"></span><span id="updated-label">等待加载</span></div>
+      </div>
+
+      <section class="filter-panel" aria-label="数据筛选">
+        <div class="filter-grid">
+          <div class="field user-field">
+            <label for="user-search">选择用户</label>
+            <input id="user-search" type="search" placeholder="搜索昵称或 QQ 号" autocomplete="off" aria-controls="user-list">
+            <div id="user-list" class="user-list" role="listbox" aria-label="用户列表"></div>
+            <p id="user-caption" class="field-note">正在读取用户…</p>
+          </div>
+          <div class="field range-field">
+            <span class="field-label">日期区间</span>
+            <div class="range-buttons" role="group" aria-label="快捷日期区间">
+              <button type="button" data-range="7">近 7 天</button>
+              <button type="button" data-range="14">近 14 天</button>
+              <button type="button" data-range="30" class="active" aria-pressed="true">近 30 天</button>
+              <button type="button" data-range="all">全部历史</button>
+            </div>
+            <form id="custom-range" class="date-fields">
+              <label for="from-date">从</label><input type="date" id="from-date" name="from">
+              <label for="to-date">至</label><input type="date" id="to-date" name="to">
+              <button type="submit" class="apply-button">应用</button>
+            </form>
+          </div>
+          <div class="field action-field">
+            <span class="field-label">更新</span>
+            <button id="refresh-button" type="button" class="refresh-button">刷新数据</button>
+            <label class="auto-option"><input id="auto-refresh" type="checkbox"> 每 60 秒自动刷新</label>
+          </div>
+        </div>
+      </section>
+
+      <div id="status" class="status" role="status" aria-live="polite">正在加载数据…</div>
+
+      <section id="watch-panel" class="watch-panel" aria-label="Apple Watch 日数据" hidden>
+        <div class="watch-head">
+          <div><p class="eyebrow">APPLE WATCH</p><h2>手表健康数据</h2><p id="watch-user" class="field-note"></p></div>
+          <div class="watch-controls"><label for="watch-date">记录日期</label><select id="watch-date" aria-label="选择最近的手表记录日期"></select><label for="watch-custom-date">或输入更早日期</label><input id="watch-custom-date" type="date" aria-label="输入手表记录日期"><button id="watch-refresh" type="button" class="refresh-button">刷新手表数据</button></div>
+        </div>
+        <p id="watch-status" class="field-note" role="status" aria-live="polite"></p>
+        <div id="watch-content"></div>
+      </section>
+
+      <div id="dashboard" hidden>
+        <section class="summary-grid" aria-label="数据概览">
+          <article class="summary-card profile-card">
+            <div class="card-top">
+              <p class="card-kicker">当前档案与目标</p>
+              <div class="card-actions">
+                <button id="edit-profile-button" type="button" class="mini-action-btn" disabled>编辑档案</button>
+                <span id="profile-goal-badge" class="pill pill-neutral">—</span>
+              </div>
+            </div>
+            <h2 id="profile-title">—</h2>
+            <div id="profile-fields" class="profile-fields"></div>
+            <div id="profile-targets" class="profile-targets"></div>
+            <p id="profile-meta" class="card-foot">—</p>
+          </article>
+
+          <article class="summary-card meal-card">
+            <div class="card-top">
+              <p class="card-kicker">饮食摄入与达标</p>
+              <span id="meal-hit-badge" class="pill pill-neutral">—</span>
+            </div>
+            <div class="big-number"><strong id="meal-total">—</strong><span id="meal-unit">kcal / 日均</span></div>
+            <p id="meal-target-sub" class="hero-sub">—</p>
+            <div id="meal-metrics" class="meal-metrics"></div>
+            <p id="range-label" class="card-foot">—</p>
+          </article>
+
+          <article class="summary-card vitals-card">
+            <div class="card-top">
+              <p class="card-kicker">体征与日常活动</p>
+              <span id="weight-delta" class="pill pill-neutral">—</span>
+            </div>
+            <div class="big-number"><strong id="weight-current">—</strong><span id="weight-unit">kg</span></div>
+            <p id="vitals-sub" class="hero-sub">—</p>
+            <div id="vitals-metrics" class="meal-metrics"></div>
+            <p id="weight-caption" class="card-foot">—</p>
+          </article>
+        </section>
+
+        <section class="viz-grid" aria-label="趋势可视化">
+          <article class="viz-card calorie-viz-card">
+            <div class="viz-head">
+              <div>
+                <p class="card-kicker">能量对照</p>
+                <h3>每日摄入 vs 目标热量 / 估算消耗</h3>
+              </div>
+              <div class="viz-legend" aria-label="图例">
+                <span class="leg-item"><i class="leg-dot is-good" aria-hidden="true"></i>达标</span>
+                <span class="leg-item"><i class="leg-dot is-low" aria-hidden="true"></i>偏低</span>
+                <span class="leg-item"><i class="leg-dot is-high" aria-hidden="true"></i>偏高</span>
+                <span class="leg-item"><i class="leg-dash" aria-hidden="true"></i>目标</span>
+                <span class="leg-item"><i class="leg-burn" aria-hidden="true"></i>总消耗</span>
+              </div>
+            </div>
+            <div id="calorie-readout" class="chart-readout">悬停或点击柱条查看当日摄入、目标达成率与热量缺口</div>
+            <div id="calorie-chart" class="viz-canvas" role="img" aria-label="每日热量收支对照图"></div>
+            <p id="calorie-caption" class="card-foot">—</p>
+          </article>
+
+          <article class="viz-card trend-viz-card">
+            <div class="viz-head">
+              <div class="trend-title-wrap">
+                <p class="card-kicker">指标走势</p>
+                <div class="trend-title-row">
+                  <h3 id="trend-title">体重走势</h3>
+                  <span id="trend-summary-pill" class="pill pill-neutral">—</span>
+                </div>
+              </div>
+              <div id="trend-tabs" class="metric-tabs" role="group" aria-label="切换趋势指标">
+                <button type="button" data-metric="weightKg" class="active" aria-pressed="true">体重</button>
+                <button type="button" data-metric="bodyFatPct" aria-pressed="false">体脂率</button>
+                <button type="button" data-metric="proteinG" aria-pressed="false">蛋白质</button>
+                <button type="button" data-metric="steps" aria-pressed="false">步数</button>
+              </div>
+            </div>
+            <div id="trend-readout" class="chart-readout">悬停或点击节点查看精确数值与环比变化</div>
+            <div id="trend-chart" class="viz-canvas" role="img" aria-label="指标趋势图"></div>
+            <p id="trend-caption" class="card-foot">—</p>
+          </article>
+        </section>
+
+        <section class="records" aria-label="详细记录">
+          <div class="records-head">
+            <div>
+              <p class="eyebrow">RECORDS</p>
+              <h2>详细记录</h2>
+            </div>
+            <div class="export-actions">
+              <button id="add-meal-button" type="button" class="action-button action-primary" disabled>＋ 新增记餐</button>
+              <button id="edit-daily-button" type="button" class="action-button" disabled>编辑每日指标</button>
+              <button id="apple-sync-button" type="button" class="action-button action-apple" disabled>Apple 健康同步 <span id="apple-pending-badge" class="queue-badge" hidden>0</span></button>
+              <button id="export-csv" type="button" class="export-button">导出当前表格 CSV</button>
+              <button id="export-json" type="button" class="export-button">导出完整 JSON</button>
+            </div>
+          </div>
+          <div class="tabs" role="tablist" aria-label="记录类型">
+            <button type="button" role="tab" id="tab-daily" aria-controls="panel-records" data-tab="daily" aria-selected="true">每日总览 <span id="count-daily">0</span></button>
+            <button type="button" role="tab" id="tab-meals" aria-controls="panel-records" data-tab="meals" aria-selected="false" tabindex="-1">饮食记录 <span id="count-meals">0</span></button>
+            <button type="button" role="tab" id="tab-profiles" aria-controls="panel-records" data-tab="profiles" aria-selected="false" tabindex="-1">档案变更 <span id="count-profiles">0</span></button>
+          </div>
+          <div id="panel-records" role="tabpanel" aria-labelledby="tab-daily" tabindex="0">
+            <div class="table-scroll">
+              <table id="records-table" data-kind="daily">
+                <thead id="table-head"></thead>
+                <tbody id="table-body"></tbody>
+              </table>
+            </div>
+            <div id="table-empty" class="table-empty" hidden>此区间暂无记录。</div>
+          </div>
+          <div class="table-footer">
+            <span id="page-count">—</span>
+            <button id="load-more" type="button" hidden>查看更多</button>
+          </div>
+        </section>
+      </div>
+      <p class="history-note">长期历史从此功能启用后开始累积；此前已清理的历史记录无法恢复。</p>
+    </main>
+    <footer>健康数据监看 <span>·</span> 时间按北京时间显示</footer>
+  </div>
+  <div id="editor-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="editor-modal-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <div>
+          <p id="editor-modal-kicker" class="card-kicker">后台编辑</p>
+          <h3 id="editor-modal-title" class="modal-title">—</h3>
+        </div>
+        <button id="editor-modal-close" type="button" class="modal-close" aria-label="关闭弹窗">✕</button>
+      </div>
+      <div id="editor-modal-notice" class="modal-notice" hidden></div>
+      <div id="editor-modal-body" class="modal-body"></div>
+      <div id="editor-modal-foot" class="modal-foot"></div>
+    </div>
+  </div>
+</body>
+</html>

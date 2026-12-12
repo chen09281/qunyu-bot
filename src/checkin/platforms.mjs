@@ -123,7 +123,7 @@ export function createCheckinAdapters({ request = requestJSON, now = Date.now, w
       model: '23127PN0CC', lang: 'zh-Hans', channelId: '2', 'User-Agent': 'okhttp/3.11.0',
       'X-Requested-With': 'com.kurogame.kjq', Origin: 'https://web-static.kurobbs.com',
     }, new URLSearchParams(body).toString());
-    if (result.code === 220 && Object.hasOwn(result, 'success')) throw new CheckinError('verification');
+    if (result.code === 220 && (result.success === true || result.success === 1)) throw new CheckinError('verification');
     return result;
   }
   return {
@@ -148,7 +148,14 @@ export function createCheckinAdapters({ request = requestJSON, now = Date.now, w
       },
     },
     miyoushe: {
-      async bind(c, signal) { await mysRoles(c, signal); return c; },
+      async bind(c, signal) {
+        await mysRoles(c, signal);
+        if (/(?:^|;\s*)stoken=\S+/.test(c.cookie)) {
+          const info = await call('https://bbs-api.miyoushe.com/user/wapi/getUserFullInfo?gids=2', signal, mysHeaders(c));
+          checkResponse(info, 'retcode', 0);
+        }
+        return c;
+      },
       async run(c, signal) {
         const roles = await mysRoles(c, signal), results = [], forums = new Set();
         for (const [index, role] of roles.entries()) {

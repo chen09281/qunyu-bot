@@ -254,6 +254,37 @@ test('Tavern REST API 测试', async t => {
   assert.equal(boundConf.emotionScopeMode, 'group-member');
   assert.equal(boundConf.groupBindings['10003'], card2.id);
 
+  // 8.5. 回归：包含 pendingOocNotes 的完整配置切换默认角色卡，同时拒绝不存在的默认角色卡
+  const card3Res = await fetch(`${baseUrl}/api/tavern/characters/upload`, {
+    method: 'POST',
+    headers: adminHeaders,
+    body: JSON.stringify({ name: '爱弥斯', description: '共鸣者' })
+  });
+  assert.equal(card3Res.status, 200);
+  const card3 = await card3Res.json();
+  app.bot.tavernManager.setPendingOoc({ groupId: '10003', userId: '10002' }, '保持简短');
+  const fullConfRes = await fetch(`${baseUrl}/api/tavern/config`, { headers: { Cookie: cookie } });
+  assert.equal(fullConfRes.status, 200);
+  const fullConf = await fullConfRes.json();
+  assert.equal(fullConf.pendingOocNotes['group:10003:user:10002'], '保持简短');
+
+  const switchDefaultRes = await fetch(`${baseUrl}/api/tavern/config`, {
+    method: 'PUT',
+    headers: adminHeaders,
+    body: JSON.stringify({ ...fullConf, defaultCharacterId: card3.id })
+  });
+  assert.equal(switchDefaultRes.status, 200);
+  const switchedConf = await switchDefaultRes.json();
+  assert.equal(switchedConf.defaultCharacterId, card3.id);
+  assert.equal(switchedConf.pendingOocNotes['group:10003:user:10002'], '保持简短');
+
+  const missingDefaultRes = await fetch(`${baseUrl}/api/tavern/config`, {
+    method: 'PUT',
+    headers: adminHeaders,
+    body: JSON.stringify({ defaultCharacterId: 'nonexistent-char' })
+  });
+  assert.equal(missingDefaultRes.status, 400);
+
   // 9. 测试 /api/fun 与 /api/fun/quotes 管理接口
   const funGet = await fetch(`${baseUrl}/api/fun`, { headers: { Cookie: cookie } });
   assert.equal(funGet.status, 200);

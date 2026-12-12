@@ -25,4 +25,8 @@ test('搜索匹配 QQ、群号、游戏昵称和旧记录编号，平台与状�
  assert.deepEqual(filterCheckinMembers(members,{status:'unbound'}).map(m=>m.user),['10003']);
  assert.deepEqual(filterCheckinMembers(members,{platform:'kuro'}).map(m=>m.accounts.length),[1,1]);
  assert.deepEqual(members,before);
+
+ // 米游社角色签到全部成功仅缺社区 stoken 时判为签到完成；库街区缺漏或纯 missing 仍需处理
+ assert.equal(accountStatus({ platform: 'miyoushe', needsLogin: false, last: { items: [{ status: 'success' }, { status: 'missing' }] } }).key, 'success');
+ assert.equal(accountStatus({ platform: 'miyoushe', needsLogin: false, last: { items: [{ status: 'missing' }] } }).key, 'attention');
 });

@@ -22,6 +22,46 @@ export function messageSegments(message) {
   return segments;
 }
 
+const BENIGN_COMMAND_SEGMENTS = new Set(['text', 'at', 'reply', 'face', 'mface', 'bface', 'sface']);
+
+export function extractCommandText(message, selfId = '', { allowMedia = true, allowAtOther = false } = {}) {
+  const segments = messageSegments(message);
+  const hasReply = segments.some(segment => segment.type === 'reply');
+  const self = selfId === undefined || selfId === null ? '' : String(selfId).trim();
+
+  for (const segment of segments) {
+    const type = String(segment.type || '');
+    if (BENIGN_COMMAND_SEGMENTS.has(type)) {
+      if (type === 'at') {
+        const qq = String(segment.data?.qq || '').trim();
+        const isSelfOrEmpty = !qq || (self && qq === self);
+        if (!isSelfOrEmpty && !allowAtOther && !hasReply) return null;
+      }
+      continue;
+    }
+    if (allowMedia && type === 'image') continue;
+    return null;
+  }
+
+  const text = segments
+    .filter(segment => segment.type === 'text')
+    .map(segment => String(segment.data?.text || ''))
+    .join('')
+    .trim();
+
+  let mentionedQq = '';
+  for (const segment of segments) {
+    if (segment.type !== 'at') continue;
+    const qq = String(segment.data?.qq || '').trim();
+    if (/^\d{5,20}$/.test(qq) && qq !== self) {
+      mentionedQq = qq;
+      break;
+    }
+  }
+
+  return { text, segments, hasReply, mentionedQq };
+}
+
 export function publicImageUrl(value) {
   if (typeof value !== 'string' || value.length > 8192) return null;
   let url; try { url = new URL(value); } catch { return null; }
@@ -61,7 +101,7 @@ export async function resolveMessageImages(event, config, onebot, prompt = '') {
     if (!/^-?\d{1,20}$/.test(id)) throw new Error('引用消息 ID 无效，请重新发送图片');
     let quoted;
     try { quoted = await onebot('get_msg', { message_id: id }, config); }
-    catch { throw new Error('无法读取引用消息，请将图片与 @ 一起重新发送'); }
+    catch (error) { if (error?.cancelled) throw error; throw new Error('无法读取引用消息，请将图片与 @ 一起重新发送'); }
     if (event.message_type === 'private') {
       const sender = String(quoted?.sender?.user_id ?? '');
       const samePeer = sender === String(event.user_id) || sender === String(event.self_id) && String(quoted?.target_id ?? '') === String(event.user_id);
@@ -83,7 +123,7 @@ export async function resolveMessageImages(event, config, onebot, prompt = '') {
     if (typeof image.data?.file === 'string' && !['.', '..'].includes(image.data.file) && /^[A-Za-z0-9_.{}()-]{1,512}$/.test(image.data.file)) {
       let data;
       try { data = await onebot('get_image', { file: image.data.file }, config); }
-      catch { if (!url) throw new Error('无法获取图片链接，请重新发送图片'); }
+      catch (error) { if (error?.cancelled) throw error; if (!url) throw new Error('无法获取图片链接，请重新发送图片'); }
       if (Number(data?.file_size) > 32 * 1024 * 1024) throw new Error('单张图片不能超过 32 MiB');
       url = originalImageUrl(data?.url) || url;
     }

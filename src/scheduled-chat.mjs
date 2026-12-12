@@ -49,7 +49,7 @@ export class ScheduledChat {
     }
     const targets = groups(config).filter(group => !Object.hasOwn(this.attempts, `${slot.key}|${group}`));
     if (!targets.length) { this.pending = null; return; }
-    if (this.bot.active >= 2 || this.bot.queue.length) return;
+    if (this.bot.modelActive >= 2 || this.bot.queue.some(job => !job.links)) return;
     this.pending = null;
     this.busy = true; this.bot.active++;
     let entry;
@@ -76,7 +76,7 @@ export class ScheduledChat {
           batches.push({ batchTargets, proactiveScope: { isPrivate: false, groupId: batchTargets[0] } });
         }
       }
-      const selfCheck = () => String(config.botId || this.bot.selfId || '');
+      const selfCheck = () => String(this.bot.selfId || '');
       let resolvedSelf = '';
       for (const { batchTargets, proactiveScope } of batches) {
         const ensure = () => {
@@ -86,7 +86,7 @@ export class ScheduledChat {
         entry = this.bot.log('info', '正在生成定时发言', { source: 'scheduled_chat', schedule: slot.key });
         if (proactiveScope) entry.proactiveScope = proactiveScope;
         try {
-          const answer = await this.bot.completion(`现在是北京时间 ${slot.day} ${slot.time}，请给群友发一条这个时段的简短问候。`, config, entry, [], [], ensure, [], '', 'proactive');
+          const answer = await this.bot.completion(`现在是北京时间 ${slot.day} ${slot.time}，请给群友发一条这个时段的简短问候。`, { ...config, timeoutUnlimited: false }, entry, [], [], ensure, [], '', 'proactive');
           ensure();
           const text = cleanGroupReply(answer.text || '').slice(0, Math.min(180, config.maxReplyLength));
           if (answer.skipped || !text) throw Error('定时发言未生成有效正文');
@@ -103,8 +103,8 @@ export class ScheduledChat {
               details.replyStatus = 'sent'; Object.assign(log, { level: 'success', message: '定时发言已发送' });
               this.bot.stats.replied++;
               if (allowed(group)) this.bot.groupChat.replied({ message_type: 'group', self_id: resolvedSelf, group_id: group }, this.store.config, text, sent?.message_id, 'scheduled');
-            } catch {
-              details.replyStatus = 'send_failed'; Object.assign(log, { level: 'error', message: '定时发言发送失败或未确认，本时点不重复发送' });
+            } catch (error) {
+              details.replyStatus = 'send_failed'; Object.assign(log, { level: 'error', message: `定时发言发送失败或未确认（${error?.message || '未知错误'}），本时点不重复发送` });
               this.bot.stats.failed++;
             }
           }

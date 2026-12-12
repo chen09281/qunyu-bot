@@ -25,7 +25,8 @@
     "prepackage:delivery": "npm run build",
     "package:delivery": "node scripts/package-delivery.mjs",
     "export:opensource": "node scripts/export-opensource.mjs",
-    "prepackage:ubuntu": "npm run build"
+    "prepackage:ubuntu": "npm run build",
+    "clean": "node scripts/clean.mjs"
   },
   "dependencies": {
     "nodemailer": "10.3.1",
