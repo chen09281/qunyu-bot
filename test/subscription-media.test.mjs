@@ -300,6 +300,18 @@ test('渲染边界传递动态原图与去重摘要，视频只取封面，工�
   assert.equal(calls[1].kind, 'video'); assert.equal(calls[1].images.length, 1);
   await renderLinkStyleCard(entry, item, [], undefined, { worker }); assert.equal(calls[2].kind, 'text');
   assert.ok(calls.every(call => !existsSync(call.directory)));
+
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+  const jpgUrl = await renderLinkStyleCard(entry, item, [picture], undefined, {
+    worker: async input => { writeFileSync(join(input.directory, 'card.jpg'), jpeg); return { card: 'card.jpg' }; }
+  });
+  assert.equal(jpgUrl, 'base64://' + jpeg.toString('base64'));
+  await assert.rejects(renderLinkStyleCard(entry, item, [picture], undefined, {
+    worker: async input => { writeFileSync(join(input.directory, 'card.jpg'), png); return { card: 'card.jpg' }; }
+  }), /解析卡片格式无效/);
+  await assert.rejects(renderLinkStyleCard(entry, item, [], undefined, {
+    worker: async input => { writeFileSync(join(input.directory, 'card.png'), jpeg); return { card: 'card.png' }; }
+  }), /解析卡片格式无效/);
 });
 
 test('分段发送跨重启只重试失败的原图，已确认卡片和其他群不重复', async t => {

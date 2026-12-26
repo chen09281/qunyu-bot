@@ -741,9 +741,13 @@ export class SubscriptionService {
       this.emitHealth(entry, legacyStage);
     } finally { this.controllers.delete(controller); }
   }
-  start() {
+  start(withAccountTask = task => task()) {
     if (this.timer || this.closed) return;
-    const tick = () => { if (!this.busy && this.store.config.enabled && this.state.settings.enabled) void this.check().catch(() => this.log('error', '订阅任务保存失败，请检查数据目录')); };
+    const tick = () => {
+      if (!this.busy && this.store.config.enabled && this.state.settings.enabled) {
+        void withAccountTask(() => this.check()).catch(() => this.log('error', '订阅任务保存失败，请检查数据目录'));
+      }
+    };
     this.timer = setInterval(tick, 30000); this.timer.unref(); tick();
   }
   noteQqOffline() {

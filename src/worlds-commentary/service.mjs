@@ -77,10 +77,10 @@ export class WorldsCommentaryService {
     this.closed = false;
   }
 
-  start() {
+  start(withAccountTask = task => task()) {
     if (this.timer || this.closed) return;
     this.timer = setInterval(() => {
-      void this.tick();
+      void withAccountTask(() => this.tick());
     }, 5000);
     this.timer.unref?.();
   }

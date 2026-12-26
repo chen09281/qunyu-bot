@@ -104,3 +104,26 @@ test('QQ 会话鉴权失效标志仅标记 OneBot 响应内的登录失效，不
   assert.equal(kicked.qqAuthInvalid, true);
   assert.equal(kicked.qqSessionReason, 'auth');
 });
+
+test('所有消息发送动作均校验有效 message_id 回执，空 data 标记为未确认', async () => {
+  const bot = Object.create(Bot.prototype);
+  bot.store = { config: { onebotUrl: 'http://127.0.0.1:3000', onebotToken: '' } };
+  for (const action of ['send_group_msg', 'send_private_msg', 'send_msg', 'send_group_forward_msg', 'send_private_forward_msg']) {
+    for (const badData of [{}, null, { message_id: '' }, { message_id: 0 }, { message_id: '0' }]) {
+      bot.request = async () => ({ status: 'ok', retcode: 0, data: badData });
+      await assert.rejects(
+        bot.onebot(action, { group_id: 10003, message: 'hi' }),
+        err => {
+          assert.deepEqual(onebotFailureInfo(err), { kind: 'unknown_result', retcode: 0, missingReceipt: true });
+          return true;
+        }
+      );
+    }
+    bot.request = async () => ({ status: 'ok', retcode: 0, data: { message_id: 9527 } });
+    const ok = await bot.onebot(action, { group_id: 10003, message: 'hi' });
+    assert.equal(ok.message_id, 9527);
+  }
+  // 非发送类接口不要求 message_id
+  bot.request = async () => ({ status: 'ok', retcode: 0, data: {} });
+  assert.deepEqual(await bot.onebot('get_status', {}), {});
+});

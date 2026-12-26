@@ -1,4 +1,5 @@
 <script setup>
+import TaskId from './TaskId.vue';
 import { computed, inject, nextTick, ref, watch } from 'vue';
 import { consoleKey } from '../composables/useConsole';
 const c = inject(consoleKey), following = ref(true), reasoningBox = ref(null), answerBox = ref(null);
@@ -23,6 +24,7 @@ watch(() => [selected.value?.reasoning, selected.value?.answer], async () => { i
       <aside class="card task-list" aria-label="模型任务列表"><div class="panel-heading"><h2>问题队列</h2><span class="subtle-tag">{{ tasks.length }}</span></div><p v-if="!tasks.length" class="empty">暂无任务<br><small>在授权群 @ 或通过白名单私聊提问后，这里会显示进度。</small></p><button v-for="task in tasks" :key="task.id" type="button" class="task-row" :aria-pressed="c.state.liveSelectedId === task.id" @click="c.selectLiveTask(task.id)"><span class="task-stage" :class="{ active:!task.endedAt }">{{ stages[task.stage] || task.stage }}</span><b>{{ task.question || '图片或后台任务' }}</b><small>{{ channel(task) }}</small><time>{{ new Date(task.startedAt).toLocaleTimeString('zh-CN',{hour12:false}) }}</time></button></aside>
       <article class="card task-detail">
         <template v-if="selected"><div class="task-heading"><div><span class="eyebrow">{{ selected.modelProfileName ? selected.modelProfileName + ' · ' : '' }}{{ selected.model || '正在确认模型' }}</span><h2>{{ stages[selected.stage] || selected.stage }}</h2><p>{{ channel(selected) }}<template v-if="selected.userName"> · {{ selected.userName }}</template></p></div><label class="follow-toggle"><input v-model="following" type="checkbox">跟随输出</label></div>
+          <TaskId :key="selected.id" :id="selected.id" />
           <section class="live-section"><h3>当前问题</h3><pre class="question-text">{{ selected.question || '暂无文字问题' }}</pre></section>
           <section class="live-section"><h3>模型返回的思考<span>{{ selected.streaming === false ? '接口返回完整结果后显示' : '仅展示接口实际返回的内容' }}</span></h3><pre v-if="selected.reasoning" ref="reasoningBox" class="stream-text thinking-text">{{ selected.reasoning }}</pre><p v-else class="stream-placeholder">{{ selected.endedAt ? '接口未返回可展示的思考内容。' : '等待模型返回思考内容；未开启思考或接口不提供时不会显示。' }}</p><p v-if="selected.reasoningTruncated" class="live-note">思考展示已达 30,000 字符，仅保留前段。</p></section>
           <section class="live-section"><h3>回答内容<span>{{ selected.endedAt ? '本次任务结果' : '生成中的预览，尚不代表 QQ 已发送' }}</span></h3><pre v-if="selected.answer" ref="answerBox" class="stream-text">{{ selected.answer }}</pre><p v-else class="stream-placeholder">{{ selected.endedAt ? '本次没有可显示的回答正文。' : '等待回答正文…' }}</p><p v-if="selected.answerTruncated" class="live-note">回答展示已达 20,000 字符。</p></section>

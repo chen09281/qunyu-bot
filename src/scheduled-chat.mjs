@@ -4,6 +4,7 @@ import { defaultScheduledChatTimes, scheduledChatGroups, writePrivate } from './
 import { modelConfig } from './model-provider.mjs';
 import { cleanGroupReply } from './reply.mjs';
 import { quarantineCorruptFile } from './security.mjs';
+import { onebotFailureInfo } from './onebot-errors.mjs';
 
 export const scheduledChatTimes = defaultScheduledChatTimes;
 export function scheduledChatSlot(now, times = scheduledChatTimes) {
@@ -40,9 +41,13 @@ export class ScheduledChat {
     const config = modelConfig(this.store.config), current = scheduledChatSlot(this.now(), config.scheduledChatTimes ?? scheduledChatTimes);
     if (this.closed || this.bot.closed || !enabled(config)) { this.pending = null; return; }
     if (this.busy) return;
-    if (current) this.pending = current;
+    if (current && this.pending?.key !== current.key) this.pending = { ...current, generation: this.bot.accountGeneration, selfId: this.bot.selfId };
     const slot = this.pending;
     if (!slot) return;
+    if (!this.bot.isSelfIdCurrent(slot.selfId, slot.generation)) {
+      if (!current) this.pending = null;
+      return;
+    }
     if (!(config.scheduledChatTimes ?? scheduledChatTimes).includes(slot.time)) { this.pending = null; return; }
     if (this.now() - Date.parse(`${slot.key}:00+08:00`) >= 5 * 60000) {
       this.pending = null; this.bot.log('warn', '模型持续繁忙，已跳过本时点的定时发言', { source: 'scheduled_chat', schedule: slot.key }); return;
@@ -76,10 +81,20 @@ export class ScheduledChat {
           batches.push({ batchTargets, proactiveScope: { isPrivate: false, groupId: batchTargets[0] } });
         }
       }
-      const selfCheck = () => String(this.bot.selfId || '');
-      let resolvedSelf = '';
+      let resolvedSelf = String(slot.selfId || '');
+      const ensureAccount = () => {
+        if (!this.bot.isSelfIdCurrent(resolvedSelf, slot.generation)) {
+          throw Object.assign(Error('QQ 登录账号已切换，取消定时发言'), { cancelled: true });
+        }
+      };
+      if (!resolvedSelf) {
+        resolvedSelf = String((await this.bot.onebot('get_login_info', {}, config)).user_id);
+        ensureAccount();
+      }
+      if (!/^\d{5,20}$/.test(resolvedSelf)) throw Error('无法确认机器人 QQ 号');
       for (const { batchTargets, proactiveScope } of batches) {
         const ensure = () => {
+          ensureAccount();
           if (!batchTargets.some(allowed)) throw Object.assign(Error('定时聊天已暂停或群授权已撤销'), { cancelled: true });
         };
         ensure();
@@ -90,35 +105,45 @@ export class ScheduledChat {
           ensure();
           const text = cleanGroupReply(answer.text || '').slice(0, Math.min(180, config.maxReplyLength));
           if (answer.skipped || !text) throw Error('定时发言未生成有效正文');
-          if (!resolvedSelf) {
-            resolvedSelf = selfCheck() || String((await this.bot.onebot('get_login_info', {}, config)).user_id);
-          }
-          if (!/^\d{5,20}$/.test(resolvedSelf)) throw Error('无法确认机器人 QQ 号');
           for (const group of batchTargets) {
+            ensureAccount();
             if (!allowed(group)) continue;
             const details = { messageType: 'group', receivedMessage: `[北京时间定时发言 ${slot.key}]`, user: '', userName: '', model: config.model, replyMessage: text, replyMention: '', replyStatus: 'sending' };
             const log = this.bot.log('info', '正在发送定时发言', { group, source: 'scheduled_chat', schedule: slot.key, deepseekCalled: false, tokens: 0 }, details);
             try {
-              const sent = await this.bot.onebot('send_group_msg', { group_id: group, message: [{ type: 'text', data: { text } }] }, config);
+              const sent = await this.bot.onebot('send_group_msg', { group_id: group, message: [{ type: 'text', data: { text } }] }, config, 10,
+                { expectedSelfId: resolvedSelf, generation: slot.generation });
               details.replyStatus = 'sent'; Object.assign(log, { level: 'success', message: '定时发言已发送' });
               this.bot.stats.replied++;
-              if (allowed(group)) this.bot.groupChat.replied({ message_type: 'group', self_id: resolvedSelf, group_id: group }, this.store.config, text, sent?.message_id, 'scheduled');
+              if (allowed(group) && this.bot.isSelfIdCurrent(resolvedSelf, slot.generation)) this.bot.groupChat.replied({ message_type: 'group', self_id: resolvedSelf, group_id: group }, this.store.config, text, sent?.message_id, 'scheduled');
             } catch (error) {
-              details.replyStatus = 'send_failed'; Object.assign(log, { level: 'error', message: `定时发言发送失败或未确认（${error?.message || '未知错误'}），本时点不重复发送` });
+              if (error.cancelled) {
+                details.replyStatus = 'cancelled';
+                Object.assign(log, { level: 'warn', message: '定时发言已取消' });
+                throw error;
+              }
+              details.replyStatus = ['unknown_result', 'timeout'].includes(onebotFailureInfo(error).kind) ? 'send_uncertain' : 'send_failed';
+              Object.assign(log, { level: 'error', message: `定时发言发送失败或未确认（${error?.message || '未知错误'}），本时点不重复发送` });
               this.bot.stats.failed++;
+            } finally {
+              this.bot.commitLog(log, details);
             }
           }
           Object.assign(entry, { level: 'success', message: '本时点定时发言已处理' });
         } catch (error) {
           if (!error.cancelled) this.bot.stats.failed++;
           Object.assign(entry, { level: error.cancelled ? 'warn' : 'error', message: error.cancelled ? '定时发言已取消' : '定时发言未完成，本时点不重复发送' });
+        } finally {
+          this.bot.commitLog(entry);
         }
         entry = null;
       }
     } catch (error) {
       if (entry && !error.cancelled) this.bot.stats.failed++;
-      if (entry) Object.assign(entry, { level: error.cancelled ? 'warn' : 'error', message: error.cancelled ? '定时发言已取消' : '定时发言未完成，本时点不重复发送' });
-      else if (!error.handled) this.bot.log('error', '定时聊天记录保存失败，未发送消息', { source: 'scheduled_chat' });
+      if (entry) {
+        Object.assign(entry, { level: error.cancelled ? 'warn' : 'error', message: error.cancelled ? '定时发言已取消' : '定时发言未完成，本时点不重复发送' });
+        this.bot.commitLog(entry);
+      } else if (!error.handled) this.bot.log(error.cancelled ? 'warn' : 'error', error.cancelled ? '定时发言已取消' : '定时发言准备失败，未发送消息', { source: 'scheduled_chat' });
     } finally {
       this.bot.active--; this.busy = false; this.bot.drain();
     }

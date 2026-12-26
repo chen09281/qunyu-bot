@@ -10,7 +10,7 @@ export const timeText = value => new Date(value).toLocaleTimeString('zh-CN', { h
 
 const connectionFields = ['onebotUrl', 'onebotToken', 'napcatUrl', 'napcatToken'];
 const modelFields = ['apiProvider', 'openaiUrl', 'openaiKey', 'openaiModel', 'openaiVisionModel', 'openaiReasoningEffort', 'openaiMaxTokens', 'openaiMaxTokensUnlimited', 'deepseekUrl', 'deepseekKey', 'model', 'thinkingEnabled', 'reasoningEffort', 'webSearchEnabled', 'platformLookupEnabled', 'browserUseEnabled', 'browserUseScope', 'browserUseMaxSteps', 'reverseImageSearchEnabled', 'serpApiKey', 'imageRecognitionEnabled', 'visionModel', 'documentGenerationEnabled', 'memoryEnabled', 'contextTurns', 'cooldownSeconds', 'maxTokens', 'maxTokensUnlimited', 'timeoutSeconds', 'timeoutUnlimited', 'maxPromptLength', 'maxReplyLength'];
-const linkFields = ['linkParsingEnabled', 'linkTwitterProxyUrl', 'linkDouyinProxyUrl', 'linkMaxVideoMB', 'linkMaxDuration', 'linkTimeoutSeconds', 'linkCooldownSeconds'];
+const linkFields = ['linkParsingEnabled', 'linkNeteaseAudioEnabled', 'linkTwitterProxyUrl', 'linkDouyinProxyUrl', 'linkMaxVideoMB', 'linkMaxDuration', 'linkTimeoutSeconds', 'linkCooldownSeconds'];
 const emailFields = ['emailAlertsEnabled', 'smtpHost', 'smtpPort', 'smtpSecure', 'smtpUser', 'smtpPassword', 'emailAlertRecipient'];
 const automationFields = ['longTermMemoryEnabled', 'knowledgeBaseEnabled', 'remindersEnabled', 'customCommandsEnabled', 'webSummaryEnabled', 'forwardReadingEnabled', 'fileReadingEnabled', 'welcomeEnabled', 'welcomeTemplate', 'pokeEnabled', 'requestNotifyAdminEnabled', 'requestAutoApproveKeyword', 'adminAlertQq', 'voiceTranscriptionEnabled', 'asrUrl', 'asrApiKey', 'asrModel', 'groupContextWindowEnabled', 'groupContextWindowSize'];
 const adminAutomationFields = ['longTermMemoryEnabled', 'knowledgeBaseEnabled', 'remindersEnabled', 'customCommandsEnabled', 'webSummaryEnabled', 'forwardReadingEnabled', 'fileReadingEnabled', 'welcomeEnabled', 'welcomeTemplate', 'pokeEnabled', 'groupContextWindowEnabled', 'groupContextWindowSize'];
@@ -24,7 +24,7 @@ const ROLE_PAGES = {
 };
 const ADMIN_PLUGINS = new Set(['music', 'scheduled-chat', 'subscriptions', 'game-calendar', 'fun', 'worlds', 'custom-commands', 'knowledge-memory', 'automation-events']);
 const numericFields = new Set(['personaRoastLevel', 'personaExplicitRoastLevel', 'personaRoastFrequency', 'cooldownSeconds', 'maxTokens', 'openaiMaxTokens', 'timeoutSeconds', 'maxPromptLength', 'maxReplyLength', 'contextTurns', 'linkMaxVideoMB', 'linkMaxDuration', 'linkTimeoutSeconds', 'linkCooldownSeconds', 'smtpPort', 'groupContextWindowSize', 'browserUseMaxSteps']);
-const booleanFields = new Set(['thinkingEnabled', 'webSearchEnabled', 'platformLookupEnabled', 'browserUseEnabled', 'reverseImageSearchEnabled', 'memoryEnabled', 'imageRecognitionEnabled', 'documentGenerationEnabled', 'linkParsingEnabled', 'animePersonaEnabled', 'aemeathImpishEnabled', 'proactiveChatEnabled', 'groupFollowupEnabled', 'maxTokensUnlimited', 'openaiMaxTokensUnlimited', 'timeoutUnlimited', 'emailAlertsEnabled', 'smtpSecure', 'longTermMemoryEnabled', 'knowledgeBaseEnabled', 'remindersEnabled', 'customCommandsEnabled', 'webSummaryEnabled', 'forwardReadingEnabled', 'fileReadingEnabled', 'welcomeEnabled', 'pokeEnabled', 'requestNotifyAdminEnabled', 'voiceTranscriptionEnabled', 'groupContextWindowEnabled']);
+const booleanFields = new Set(['thinkingEnabled', 'webSearchEnabled', 'platformLookupEnabled', 'browserUseEnabled', 'reverseImageSearchEnabled', 'memoryEnabled', 'imageRecognitionEnabled', 'documentGenerationEnabled', 'linkParsingEnabled', 'linkNeteaseAudioEnabled', 'animePersonaEnabled', 'aemeathImpishEnabled', 'proactiveChatEnabled', 'groupFollowupEnabled', 'maxTokensUnlimited', 'openaiMaxTokensUnlimited', 'timeoutUnlimited', 'emailAlertsEnabled', 'smtpSecure', 'longTermMemoryEnabled', 'knowledgeBaseEnabled', 'remindersEnabled', 'customCommandsEnabled', 'webSummaryEnabled', 'forwardReadingEnabled', 'fileReadingEnabled', 'welcomeEnabled', 'pokeEnabled', 'requestNotifyAdminEnabled', 'voiceTranscriptionEnabled', 'groupContextWindowEnabled']);
 const newSubscription = () => ({ name: '', type: 'github', source: '', groups: [], enabled: true, include: '', exclude: '', crossPlatformMatch: true });
 export const defaultChatTimes = Object.freeze(['12:00', '15:00', '18:00']);
 // 保留插件的逐群开关；未保存的白名单草稿不作为定时聊天的目标。
@@ -58,7 +58,7 @@ export function useConsole() {
     qqLoginMode: 'qrcode', qqSmsLoginAvailable: false,
     qqSms: { uin: '', password: '', code: '', ticket: '', status: null, error: '', loading: false },
     models: [], modelsError: '', modelsLoaded: false, modelsSource: '',
-    pluginDetail: '', modelTab: 'library', whitelistTab: 'groups', liveTasks: null, liveSelectedId: '', liveError: '', scheduledChatTimes: null, linkSettings: {}, linkStatus: null, linkStatusError: '', health: null, healthError: '', healthEmail: {}, healthEmailResult: '', healthEmailError: false,
+    pluginDetail: '', modelTab: 'library', whitelistTab: 'groups', liveTasks: null, liveSelectedId: '', liveError: '', scheduledChatTimes: null, linkSettings: {}, linkStatus: null, linkStatusError: '', linkMetrics: null, linkMetricsDays: 7, linkMetricsError: '', groupHealth: null, groupHealthError: '', logHistory: null, logSearch: '', logSource: '', logHistoryError: '', health: null, healthError: '', healthEmail: {}, healthEmailResult: '', healthEmailError: false,
     checkin: null, checkinSettings: null, checkinConflict: false, checkinError: '', checkinView: 'settings',
     subscriptions: null, subscriptionSettings: null, subscriptionConflict: false, subscriptionError: '', subscriptionDraft: newSubscription(), subscriptionEditId: '', subscriptionPreview: null,
     gameCalendar: null, gameCalendarSettings: null, gameCalendarError: '',
@@ -121,7 +121,7 @@ export function useConsole() {
     state.qqLoginMode = 'qrcode'; state.qqSmsLoginAvailable = false;
     state.qqSms = { uin: '', password: '', code: '', ticket: '', status: null, error: '', loading: false };
     state.models = []; state.modelsError = ''; state.modelsLoaded = false; state.modelsSource = '';
-    state.pluginDetail = ''; state.modelTab = 'library'; state.scheduledChatTimes = null; state.linkSettings = {}; state.linkStatus = null; state.linkStatusError = ''; state.health = null; state.healthError = ''; state.healthEmail = {}; state.healthEmailResult = ''; healthGeneration++;
+    state.pluginDetail = ''; state.modelTab = 'library'; state.scheduledChatTimes = null; state.linkSettings = {}; state.linkStatus = null; state.linkStatusError = ''; state.linkMetrics = null; state.linkMetricsError = ''; state.groupHealth = null; state.groupHealthError = ''; state.logHistory = null; state.logSearch = ''; state.logSource = ''; state.logHistoryError = ''; state.health = null; state.healthError = ''; state.healthEmail = {}; state.healthEmailResult = ''; healthGeneration++;
     state.whitelistTab = 'groups'; state.liveTasks = null; state.liveSelectedId = ''; state.liveError = '';
     state.checkin = null; state.checkinSettings = null; state.checkinConflict = false; state.checkinError = ''; state.checkinView = 'settings';
     state.subscriptions = null; state.subscriptionSettings = null; state.subscriptionConflict = false; state.subscriptionError = ''; state.subscriptionDraft = newSubscription(); state.subscriptionEditId = ''; state.subscriptionPreview = null; subscriptionEditRevision++; previewRevision++;
@@ -461,9 +461,10 @@ export function useConsole() {
     }
     if (state.page === 'chats' && state.authenticated && isOwnerOrLegacy()) { void loadConversations(); void loadConversation(); }
     if (state.page === 'live' && state.authenticated && hasMinRole('operator')) void loadLiveTasks();
+    if (state.page === 'whitelist' && state.authenticated && hasMinRole('maintainer')) void loadGroupHealth();
     if (state.page === 'plugins' && state.authenticated && hasMinRole('admin')) {
       if (isOwnerOrLegacy()) {
-        if (state.pluginDetail === 'links' || !state.pluginDetail) void loadLinkStatus();
+        if (state.pluginDetail === 'links' || !state.pluginDetail) { void loadLinkStatus(); void loadLinkMetrics(); }
         void loadCheckin();
         void loadHealthPlanner();
       }
@@ -848,8 +849,59 @@ export function useConsole() {
     if (version !== generation || disposed) return;
     const draft = mergeGroupDraft(state.groupRules, submitted, (config.allowedGroups || []).map(normalizeGroupRule).filter(Boolean));
     applyConfig(config); state.groupRules = draft;
+    if (state.groupHealth) void loadGroupHealth();
     notify(allowedGroups.length ? `群白名单已保存，共 ${allowedGroups.length} 个群${sameDraft(draft, config.allowedGroups) ? '' : '；后续修改尚未保存'}` : '群白名单已清空，机器人不再处理任何群消息');
   });
+  const loadGroupHealth = (refresh = false) => run('groupHealth', async () => {
+    const version = generation;
+    try {
+      const data = await api(refresh ? 'groups/health?refresh=1' : 'groups/health');
+      if (version === generation && !disposed) { state.groupHealth = data; state.groupHealthError = ''; }
+    } catch (error) { if (version === generation && !disposed) state.groupHealthError = error.message; }
+  });
+  const checkGroupHealth = () => run('groupHealthCheck', async () => {
+    const version = generation;
+    try {
+      const data = await api('groups/health/check', { method: 'POST', body: '{}' });
+      if (version !== generation || disposed) return;
+      state.groupHealth = data;
+      state.groupHealthError = '';
+      const s = data.summary || {};
+      const issues = (s.unjoined || 0) + (s.muted || 0) + (s.parseDegraded || 0) + (s.silent || 0);
+      notify(issues ? `群聊健康检查完成：发现 ${issues} 个需关注群聊（未加入 ${s.unjoined || 0}、已禁言 ${s.muted || 0}、待检查 ${(s.silent || 0) + (s.parseDegraded || 0)}）` : `群聊健康检查完成：${s.totalAuthorized || 0} 个授权群状态正常`, Boolean(s.unjoined || s.muted));
+    } catch (error) {
+      if (version === generation && !disposed) { state.groupHealthError = error.message; notify(error.message, true); }
+    }
+  });
+  const loadLinkMetrics = (days = state.linkMetricsDays) => run('linkMetrics', async () => {
+    const version = generation;
+    const safeDays = [1, 7, 30].includes(Number(days)) ? Number(days) : 7;
+    state.linkMetricsDays = safeDays;
+    try {
+      const data = await api(`links/metrics?days=${safeDays}`);
+      if (version === generation && !disposed) { state.linkMetrics = data; state.linkMetricsError = ''; }
+    } catch (error) { if (version === generation && !disposed) state.linkMetricsError = error.message; }
+  });
+  const loadLogHistory = ({ offset = 0 } = {}) => run('logHistory', async () => {
+    const version = generation;
+    const params = new URLSearchParams({
+      level: state.filter || 'all',
+      limit: '100',
+      offset: String(Math.max(0, Number(offset) || 0))
+    });
+    if (state.logSource) params.set('source', state.logSource);
+    if (state.logSearch.trim()) params.set('q', state.logSearch.trim());
+    try {
+      const data = await api(`logs?${params.toString()}`);
+      if (version === generation && !disposed) { state.logHistory = data; state.logHistoryError = ''; }
+    } catch (error) { if (version === generation && !disposed) state.logHistoryError = error.message; }
+  });
+  function clearLogHistory() {
+    state.logHistory = null;
+    state.logSearch = '';
+    state.logSource = '';
+    state.logHistoryError = '';
+  }
   function addPrivateUser() {
     const id = state.privateDraft.trim();
     if (!/^\d{5,20}$/.test(id)) { notify('QQ 号需为 5–20 位数字', true); return; }
@@ -1975,11 +2027,11 @@ export function useConsole() {
 
   return reactive({
     state, api, notify, navigate, refresh, hasMinRole, isOwnerOrLegacy, loadWorkspaceStatus, setWorkspaceEnabled, login, cancelTotpLogin, setLoginMode, sendSmsLoginCode, loginSms, cancelSmsTotpLogin, loadPhone, sendPhoneCode, savePhone, removePhone, logout, createAdmin, bindApiKey, toggle, saveConnection, saveModel, revealToken, testOnebot, testDeepseek, changePassword, saveRetentionDays, startTotpSetup, enableTotp, disableTotp, exportEncryptedBackup, loadLiveTasks, selectLiveTask, askConfirmation, resolveConfirmation,
-    addGroupRule, removeGroupRule, saveGroups, addPrivateUser, removePrivateUser, savePrivateUsers,
+    addGroupRule, removeGroupRule, saveGroups, loadGroupHealth, checkGroupHealth, addPrivateUser, removePrivateUser, savePrivateUsers,
     refreshNapcat, connectNapcat, getQrcode, restartNapcat, logoutNapcat, loadNapcatQuickAccounts, quickLoginNapcat,
     setQQLoginMode, startQQSmsLogin, requestQQSmsCode, submitQQSmsCode, submitQQSmsTicket, cancelQQSmsLogin, loadQQSmsStatus,
-    loadModels, openLogDetail, closeLogDetail, loadLogDetail,
-    loadLinkStatus, saveLinks, toggleLinks, toggleMusic, bilibiliRequest, douyinRequest, douyinVerificationRequest, douyinChallengeRequest,
+    loadModels, openLogDetail, closeLogDetail, loadLogDetail, loadLogHistory, clearLogHistory,
+    loadLinkStatus, loadLinkMetrics, saveLinks, toggleLinks, toggleMusic, bilibiliRequest, douyinRequest, douyinVerificationRequest, douyinChallengeRequest,
     loadHealth, probeSubscription, saveHealthEmail, testHealthEmail, healthEmailDirty,
     toggleScheduledChat, toggleScheduledFollowup, toggleScheduledChatGroup, saveScheduledChatTimes,
     resetCheckinDraft,

@@ -21,9 +21,9 @@ async function until(check) {
   throw new Error('异步任务未在预期时间内完成');
 }
 
-test('不使用其他账号的下线事件改变当前 QQ 的连接状态', () => {
-  const bot = Object.create(Bot.prototype);
-  bot.store = { config: { botId: '' } };
+test('不使用其他账号的下线事件改变当前 QQ 的连接状态', t => {
+  const bot = new Bot({ config: defaultConfig() });
+  t.after(() => bot.close());
   bot.selfId = '10001';
   bot.log = () => {};
   const offline = [];
@@ -37,6 +37,30 @@ test('不使用其他账号的下线事件改变当前 QQ 的连接状态', () =
   assert.equal(offline[0].kind, 'kicked');
   bot.receive({ post_type: 'meta_event', meta_event_type: 'lifecycle', sub_type: 'disconnect', self_id: 10001 });
   assert.equal(offline[1].kind, 'lifecycle_offline');
+});
+
+test('异步插件回复继承收到消息时的登录会话，切回原账号也不会重发', async t => {
+  const bot = new Bot({ config: { ...defaultConfig(), enabled: true, allowedGroups: ['10003'] } });
+  t.after(() => bot.close());
+  const gate = Promise.withResolvers();
+  const calls = [];
+  bot.request = async url => { calls.push(url); return { status: 'ok', retcode: 0, data: { message_id: 1 } }; };
+  let pending;
+  bot.checkin = {
+    receive() {
+      pending = gate.promise.then(() => bot.onebot('send_group_msg', { group_id: 10003, message: '旧回复' }));
+      return { accepted: true };
+    },
+    close() {}
+  };
+  bot.receive(event());
+  bot.selfId = '10009';
+  bot.selfId = '10001';
+  gate.resolve();
+  await assert.rejects(pending, err => err.cancelled && err.accountChanged);
+  assert.equal(calls.length, 0);
+  await bot.withAccountTask(() => bot.onebot('send_group_msg', { group_id: 10003, message: '新回复' }));
+  assert.equal(calls.length, 1);
 });
 
 test('实际发送认证失败进入运维熔断，普通在线查询不解除，真实发送成功后唤醒订阅', async t => {

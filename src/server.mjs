@@ -9,6 +9,8 @@ import { filterAdminConfigPatch, normalizeGroups, openStore, publicConfig, safeE
 import { modelConfig, profileConfig } from './model-provider.mjs';
 import { publicModelLibrary, libraryRevision, importLegacyModels, validateModelProfiles } from './model-library.mjs';
 import { Bot, groupRule } from './bot.mjs';
+import { RuntimeLogStore } from './runtime-logs.mjs';
+import { GroupHealthService } from './group-health.mjs';
 import { ScheduledChat } from './scheduled-chat.mjs';
 import { ScheduledGC } from './scheduled-gc.mjs';
 import { ServerStatus } from './server-status.mjs';
@@ -172,7 +174,11 @@ export async function createApplication(options = {}) {
   const smsOptions = options.smsOptions || {};
   const smsSecret = smsOptions.secret ?? process.env.ADMIN_SMS_OTP_SECRET ?? '';
   const douyinChallenge = options.douyinChallenge || new DouyinChallengeCoordinator({ dataDir, ...options.douyinChallengeOptions });
-  const bot = new Bot(store, new Conversations(join(dataDir, 'conversations.sqlite')), new LinkParser(dataDir), new DocumentGenerator(dataDir), { dataDir, douyinChallenge }), authGuard = new AuthAttemptGuard(), pwdGuard = new AuthAttemptGuard({ ipMaxAttempts: 20 }), actionRate = new Map(), pendingTotp = new Map();
+  const runtimeLogs = new RuntimeLogStore(join(dataDir, 'runtime-logs.sqlite'), options.runtimeLogsOptions);
+  const bot = new Bot(store, new Conversations(join(dataDir, 'conversations.sqlite')), new LinkParser(dataDir), new DocumentGenerator(dataDir), { dataDir, douyinChallenge, runtimeLogs }), authGuard = new AuthAttemptGuard(), pwdGuard = new AuthAttemptGuard({ ipMaxAttempts: 20 }), actionRate = new Map(), pendingTotp = new Map();
+  const groupHealth = new GroupHealthService(store, bot, { runtimeLogs, ...options.groupHealthOptions });
+  bot.groupHealth = groupHealth;
+  bot.onAccountChanged = (next, prev) => groupHealth.onAccountChanged(next, prev);
   const sms = typeof smsOptions.provider?.send === 'function' && typeof smsSecret === 'string' && Buffer.byteLength(smsSecret) >= 32
     ? new AdminSms(sessions.db, { onDeliveryFailure: () => bot.log('warn', '管理员短信投递失败'), ...smsOptions, secret: smsSecret })
     : null;
@@ -222,6 +228,10 @@ export async function createApplication(options = {}) {
     napcatMediaDir: process.env.NAPCAT_MEDIA_DIR ?? '',
     publicOrigin,
     onEvent: event => bot.receive(event),
+    onConnect: info => {
+      if (info?.selfId) bot.setActiveSelfId(info.selfId);
+      options.onebotWsOptions?.onConnect?.(info);
+    },
     onAuthFailure: () => bot.noteWebhookAuthFailure?.(),
     log: (level, message, fields) => bot.log(level, message, fields),
     ...options.onebotWsOptions
@@ -279,15 +289,21 @@ export async function createApplication(options = {}) {
     onOnline: wakeSubscriptions, onDeliveryVerify: wakeSubscriptions, ...options.operationsOptions
   });
   napcat.onLoginRequired = () => subscriptions?.noteQqOffline();
-  napcat.onLoginVerified = () => subscriptions?.resumeAfterQqLogin();
+  napcat.onLoginVerified = () => {
+    subscriptions?.resumeAfterQqLogin();
+    if (options.groupHealthAutoSync !== false) groupHealth.triggerAutoSync();
+  };
   napcat.onSessionInvalid = detail => {
     operations.notifyImmediateOffline(detail).catch(() => bot.log('warn', 'QQ 发送故障复核失败'));
   };
   napcat.onSessionVerified = detail => {
     operations.notifySessionVerified(detail).catch(() => bot.log('warn', 'QQ 发送恢复复核失败'));
   };
-  onebotWs.onConnect = () => {
+  onebotWs.onConnect = info => {
     napcat.context().cache = null;
+    if (info?.selfId) bot.setActiveSelfId(info.selfId);
+    if (options.groupHealthAutoSync !== false) groupHealth.triggerAutoSync();
+    options.onebotWsOptions?.onConnect?.(info);
   };
   onebotWs.onDisconnect = detail => {
     napcat.noteTransportDisconnected(detail);
@@ -300,6 +316,7 @@ export async function createApplication(options = {}) {
       .catch(() => bot.log('warn', 'NapCat 实时离线处理失败'));
   };
   const checkin = new CheckinService(dataDir, store, { ...options.checkinOptions,
+    isQqOnline: () => !bot.closed && !bot.accountLoggedOut && operations.qqDeliveryState() !== 'blocked',
     onebot: (...args) => bot.onebot(...args), log: (level, message) => bot.log(level, message) });
   bot.checkin = checkin;
   let emailAlerts;
@@ -542,7 +559,8 @@ export async function createApplication(options = {}) {
     }
     throw new HttpError(400, '请上传 .qqbak.enc 备份文件或选择已有自动备份');
   }
-  const server = createServer(async (req, res) => {
+  const withAccountTask = task => bot.withAccountTask(task);
+  const handleRequest = async (req, res) => {
     const send = (status, data, headers = {}) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers });
       res.end(JSON.stringify(data));
@@ -833,6 +851,37 @@ export async function createApplication(options = {}) {
         if (!hasMinRole(role, 'maintainer')) throw new HttpError(403, '当前账户无权访问此功能');
         if (path === '/api/status' && req.method === 'GET') {
           return send(200, role === 'owner' ? { ...bot.status(), server: resources.status() } : sanitizeStatusForMember());
+        }
+        if (path === '/api/logs' && req.method === 'GET') {
+          const level = requestUrl.searchParams.get('level') || 'all';
+          const source = requestUrl.searchParams.get('source') || '';
+          const group = requestUrl.searchParams.get('group') || '';
+          const q = requestUrl.searchParams.get('q') || '';
+          const rawLimit = requestUrl.searchParams.get('limit') || '100';
+          const rawOffset = requestUrl.searchParams.get('offset') || '0';
+          if (!/^\d{1,4}$/.test(rawLimit) || !/^\d{1,9}$/.test(rawOffset)) throw new HttpError(400, '日志分页参数无效');
+          return send(200, bot.queryLogs({
+            level, source, group, q,
+            limit: Number(rawLimit), offset: Number(rawOffset),
+            includePrivate: role === 'owner'
+          }));
+        }
+        if (path === '/api/groups/health' && req.method === 'GET') {
+          if (requestUrl.searchParams.get('refresh') === '1') {
+            try { return send(200, await groupHealth.syncGroups({ checkMute: false })); }
+            catch { return send(200, groupHealth.status()); }
+          }
+          return send(200, groupHealth.status());
+        }
+        if (path === '/api/groups/health/check' && req.method === 'POST') {
+          limitAction(`group-health-check:${id}`, 20);
+          try { return send(200, await groupHealth.syncGroups({ checkMute: true })); }
+          catch (error) { throw new HttpError(502, `群聊健康检查失败：${error.message}`); }
+        }
+        if (path === '/api/links/metrics' && req.method === 'GET') {
+          const rawDays = requestUrl.searchParams.get('days') || '7';
+          if (!/^\d{1,2}$/.test(rawDays)) throw new HttpError(400, '统计天数参数无效');
+          return send(200, bot.linkMetrics(Number(rawDays)));
         }
         const logMatch = /^\/api\/logs\/([a-f0-9-]{36})$/.exec(path);
         if (logMatch && req.method === 'GET') {
@@ -2143,7 +2192,8 @@ export async function createApplication(options = {}) {
       }
       if (!error.status) console.error('[server]', error.code || error.name);
     }
-  });
+  };
+  const server = createServer((req, res) => withAccountTask(() => handleRequest(req, res)));
   server.on('upgrade', (req, socket, head) => {
     if (!onebotWs.handleUpgrade(req, socket, head)) {
       try { socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); } catch {}
@@ -2157,7 +2207,7 @@ export async function createApplication(options = {}) {
   if (options.remindersAutoStart !== false) {
     server.once('listening', () => {
       reminderTimer = setInterval(() => {
-        reminderService.tick().catch(error => bot.log('warn', `定时提醒巡检失败：${error.message}`));
+        withAccountTask(() => reminderService.tick()).catch(error => bot.log('warn', `定时提醒巡检失败：${error.message}`));
       }, 30000);
       reminderTimer.unref?.();
     });
@@ -2165,17 +2215,17 @@ export async function createApplication(options = {}) {
   if (options.autoBackupAutoStart !== false) server.once('listening', () => autoBackup.start());
   if (options.bilibiliAutoStart !== false) server.once('listening', () => bilibili.start());
   if (options.douyinAutoStart !== false) server.once('listening', () => douyin.start());
-  if (options.checkinAutoStart !== false) server.once('listening', () => checkin.start());
-  if (options.healthPlannerAutoStart !== false) server.once('listening', () => healthPlanner.start());
+  if (options.checkinAutoStart !== false) server.once('listening', () => checkin.start(withAccountTask));
+  if (options.healthPlannerAutoStart !== false) server.once('listening', () => healthPlanner.start(withAccountTask));
   server.on('close', () => healthPlannerStore.watchDays.close());
   if (options.gameCalendarAutoStart !== false) server.once('listening', () => gameCalendar.start());
-  if (options.worldsCommentaryAutoStart !== false) server.once('listening', () => worldsCommentary.start());
-  if (options.subscriptionAutoStart !== false) server.once('listening', () => subscriptions.start());
+  if (options.worldsCommentaryAutoStart !== false) server.once('listening', () => worldsCommentary.start(withAccountTask));
+  if (options.subscriptionAutoStart !== false) server.once('listening', () => subscriptions.start(withAccountTask));
   if (options.scheduledChatAutoStart !== false) server.once('listening', () => bot.scheduledChat.start());
   if (options.serverStatusAutoStart !== false) server.once('listening', () => resources.start());
   if (options.operationsAutoStart !== false) server.once('listening', () => operations.start());
-  server.on('close', () => { clearInterval(reminderTimer); clearInterval(maintenanceTimer); onebotWs.close(); autoBackup.close(); reminderService.close(); knowledgeBase.close(); memoryStore.close(); emailAlerts.close(); operations.close(); resources.close(); subscriptions.close(); bilibili.close(); douyin.close(); douyinChallenge.close(); funStore.close(); healthPlanner.close(); gameCalendar.close(); worldsCommentary.close(); bot.close(); sessions.close(); });
-  return { server, store, bot, napcat, qqSmsLogin, onebotWs, operations, bilibili, douyin, douyinChallenge, checkin, healthPlanner, healthPlannerStore, worldsCommentary, worldsCommentaryStore, subscriptions, health, emailAlerts, gameCalendar, tokenUsage, tavern, fun: funService, funStore, sessions, resources, memoryStore, knowledgeBase, reminderService, customCommandStore, autoBackup, dataDir, instanceId };
+  server.on('close', () => { clearInterval(reminderTimer); clearInterval(maintenanceTimer); groupHealth.close(); onebotWs.close(); autoBackup.close(); reminderService.close(); knowledgeBase.close(); memoryStore.close(); emailAlerts.close(); operations.close(); resources.close(); subscriptions.close(); bilibili.close(); douyin.close(); douyinChallenge.close(); funStore.close(); healthPlanner.close(); gameCalendar.close(); worldsCommentary.close(); bot.close(); sessions.close(); });
+  return { server, store, bot, runtimeLogs, groupHealth, napcat, qqSmsLogin, onebotWs, operations, bilibili, douyin, douyinChallenge, checkin, healthPlanner, healthPlannerStore, worldsCommentary, worldsCommentaryStore, subscriptions, health, emailAlerts, gameCalendar, tokenUsage, tavern, fun: funService, funStore, sessions, resources, memoryStore, knowledgeBase, reminderService, customCommandStore, autoBackup, dataDir, instanceId };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -521,3 +521,47 @@ test('库街区 code 220 + success:false 判定为过期而非验证，/签到 �
   }).miyoushe;
   await assert.rejects(badStokenMys.bind({ cookie: 'cookie_token=abc; account_id=123; stoken=v2_bad; mid=m1' }));
 });
+
+test('QQ 不在线时自动签到仍继续执行，且不发无效 OneBot 查询或私聊通知；明确退群仍跳过', async t => {
+  // 1. 明确已知 QQ 离线（isQqOnline 返回 false）
+  const f1 = fixture(t);
+  await f1.send('/签到 开通');
+  await f1.send(`/签到 绑定 森空岛 ${secret}`, { message_type: 'private' });
+  f1.calls.length = 0;
+  f1.service.isQqOnline = () => false;
+  await f1.service.tick();
+  assert.equal(f1.executed.filter(e => e.type === 'run').length, 1);
+  assert.equal(f1.calls.length, 0);
+  assert.equal(f1.service.state.members['10002'].accounts.skland.last.items[0].status, 'success');
+  await f1.service.tick();
+  assert.equal(f1.executed.filter(e => e.type === 'run').length, 1);
+
+  // 2. isQqOnline 未知但 get_group_member_info 因会话失效/断连报错时，自动签到继续执行
+  const f2 = fixture(t);
+  await f2.send('/签到 开通');
+  await f2.send(`/签到 绑定 森空岛 ${secret}`, { message_type: 'private' });
+  f2.bot.onebot = async action => {
+    if (action === 'get_group_member_info') {
+      throw Object.assign(new Error('OneBot 不可达'), { code: 'ONEBOT_FAILURE', errorKind: 'unreachable' });
+    }
+    throw Object.assign(new Error('QQ 已退出'), { cancelled: true, accountChanged: true });
+  };
+  await f2.service.tick();
+  assert.equal(f2.executed.filter(e => e.type === 'run').length, 1);
+  assert.equal(f2.service.state.members['10002'].accounts.skland.last.items[0].status, 'success');
+
+  // 3. OneBot 正常在线但明确拒绝（如已退群）时，自动签到仍跳过
+  const f3 = fixture(t);
+  await f3.send('/签到 开通');
+  await f3.send(`/签到 绑定 森空岛 ${secret}`, { message_type: 'private' });
+  f3.bot.onebot = async action => {
+    if (action === 'get_group_member_info') {
+      throw Object.assign(new Error('OneBot 调用失败（100）'), { code: 'ONEBOT_FAILURE', errorKind: 'rejected', retcode: 100 });
+    }
+  };
+  await f3.service.tick();
+  assert.equal(f3.executed.filter(e => e.type === 'run').length, 0);
+
+  // 4. 手动指令在群校验失败时仍拒绝
+  assert.equal(await f2.service.membership('10002', '10003'), false);
+});

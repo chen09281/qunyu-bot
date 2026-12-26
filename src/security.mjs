@@ -63,6 +63,12 @@ export function redactSecrets(input) {
   return text;
 }
 
+// Use as a JSON replacer so redacting a header cannot consume the rest of the record.
+export function redactLogField(key, value) {
+  if (/^(?:cookie|set-cookie|authorization|api[-_]?key|access[-_]?token|password|passwd|secret|token)$/i.test(key)) return '[REDACTED]';
+  return typeof value === 'string' ? redactSecrets(value) : value;
+}
+
 /**
  * 校验 HTTP Host 请求头格式，防止 Host 头注入。
  */

@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Bot } from '../src/bot.mjs';
+import { RuntimeLogStore } from '../src/runtime-logs.mjs';
 import { defaultConfig } from '../src/config.mjs';
 import { ScheduledChat, scheduledChatSlot } from '../src/scheduled-chat.mjs';
 
@@ -27,6 +28,59 @@ function fixture(t, patch = {}) {
   t.after(() => { bot.close(); rmSync(dir, { force: true, recursive: true }); });
   return { dir, store, bot, scheduler, requests, sent, set: value => { now = utc(value); }, advance: ms => { now += ms; } };
 }
+
+test('定时聊天生成期间切号或退出再登录，取消旧任务并持久化结束状态', async t => {
+  for (const switches of [['10009'], ['10009', '10001'], ['', '10001']]) {
+    const f = fixture(t);
+    const db = f.bot.runtimeLogs = new RuntimeLogStore(':memory:');
+    f.set('2026-10-24T04:00:00Z');
+    const gate = Promise.withResolvers();
+    f.bot.completion = () => gate.promise;
+    const pending = f.scheduler.tick();
+    for (const account of switches) f.bot.selfId = account;
+    gate.resolve({ text: '旧任务' });
+    await pending;
+    assert.deepEqual(f.sent, []);
+    const log = db.query({ source: 'scheduled_chat' }).items[0];
+    assert.equal(log.level, 'warn');
+    assert.match(log.message, /取消/);
+  }
+});
+
+test('定时群发首群发送期间切号，保留成功回执，停止后续发送且不在新账号开窗口', async t => {
+  const f = fixture(t);
+  const db = f.bot.runtimeLogs = new RuntimeLogStore(':memory:');
+  f.set('2026-10-24T04:00:00Z');
+  const sent = [];
+  f.bot.onebot = async (_, p) => {
+    sent.push(p.group_id);
+    f.bot.selfId = '10009';
+    return { message_id: 42 };
+  };
+  await f.scheduler.tick();
+  await f.scheduler.tick();
+  assert.deepEqual(sent, ['10003']);
+  assert.equal(f.bot.groupChat.invitations.size, 0);
+  const rows = db.query({ source: 'scheduled_chat' }).items;
+  assert.equal(db.getDetail(rows.find(r => r.group === '10003').id).replyStatus, 'sent');
+  assert.equal(rows.find(r => !r.group).level, 'warn');
+});
+
+test('定时群发最终状态、回执未确认及生成结果全部持久化', async t => {
+  const f = fixture(t);
+  const db = f.bot.runtimeLogs = new RuntimeLogStore(':memory:');
+  f.set('2026-10-24T04:00:00Z');
+  f.bot.onebot = async (_, p) => {
+    if (p.group_id === '10004') throw Object.assign(Error('timeout'), { code: 'ONEBOT_FAILURE', errorKind: 'timeout' });
+    return { message_id: 42 };
+  };
+  await f.scheduler.tick();
+  const rows = db.query({ source: 'scheduled_chat' }).items;
+  assert.equal(rows.length, 3);
+  assert.equal(rows.find(r => !r.group).level, 'success');
+  assert.equal(db.getDetail(rows.find(r => r.group === '10003').id).replyStatus, 'sent');
+  assert.equal(db.getDetail(rows.find(r => r.group === '10004').id).replyStatus, 'send_uncertain');
+});
 
 test('默认北京时间三个时点，不依赖进程系统时区，不跨分钟补发', () => {
   assert.equal(scheduledChatSlot(utc('2026-10-24T03:59:59Z')), null);

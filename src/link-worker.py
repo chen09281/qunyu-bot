@@ -28,7 +28,7 @@ from email.utils import parsedate_to_datetime
 from http.cookiejar import Cookie, CookieJar, MozillaCookieJar
 from html.parser import HTMLParser
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse, parse_qs, unquote, urlencode
+from urllib.parse import urlparse, urlunparse, parse_qs, parse_qsl, unquote, urlencode
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler, HTTPCookieProcessor, HTTPHandler, HTTPSHandler
 
 
@@ -470,6 +470,38 @@ def find_douyin_item(value, video_id, depth=0):
     return None
 
 
+def _douyin_play_dimensions(address, video, url):
+    width, height = positive(address.get('width')), positive(address.get('height'))
+    if width and height:
+        return width, height
+    # 分享页的 video 宽高属于原片。播放地址缺少尺寸时，ratio 标明实际请求的短边。
+    ratio = parse_qs(urlparse(url).query).get('ratio', [''])[0]
+    match = re.fullmatch(r'([1-9][0-9]{1,3})p', ratio, re.I)
+    source_width, source_height = positive(video.get('width')), positive(video.get('height'))
+    if not match:
+        return width or source_width, height or source_height
+    short_side = int(match.group(1))
+    if not source_width or not source_height:
+        return None, short_side
+    scale = short_side / min(source_width, source_height)
+    return round(source_width * scale), round(source_height * scale)
+
+
+def _douyin_no_watermark_url(url):
+    """将抖音官方分享页的 /playwm/ 水印地址改写为无水印 /play/ 地址，并移除 logo_name 参数。"""
+    parsed = urlparse(url)
+    host = (parsed.hostname or '').lower()
+    if not any(host == root or host.endswith('.' + root) for root in ('snssdk.com', 'iesdouyin.com', 'douyin.com')):
+        return None
+    new_path = re.sub(r'/playwm(?=/|$)', '/play', parsed.path, count=1)
+    if new_path == parsed.path:
+        return None
+    query_items = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k.lower() != 'logo_name']
+    rebuilt = urlunparse(parsed._replace(path=new_path, query=urlencode(query_items)))
+    safe_url(rebuilt)
+    return rebuilt
+
+
 def douyin_item_info(item, video_id):
     status = item.get('status') or {}
     if status.get('is_private') or status.get('is_delete'):
@@ -502,18 +534,32 @@ def douyin_item_info(item, video_id):
     streams += [(video.get(key) or {}, video) for key in ('play_addr_h264', 'play_addr', 'play_addr_lowbr')]
     seen = set()
     for address, stream in streams:
-        candidates = []
+        clean_urls, fallback_urls = [], []
         for url in address.get('url_list') or []:
-            if not isinstance(url, str) or url in seen:
+            if not isinstance(url, str):
                 continue
             safe_url(url)
-            seen.add(url)
-            candidates.append(url)
+            no_wm = _douyin_no_watermark_url(url)
+            if no_wm:
+                if no_wm not in seen:
+                    seen.add(no_wm)
+                    clean_urls.append(no_wm)
+                if url not in seen:
+                    fallback_urls.append(url)
+            elif url not in seen:
+                seen.add(url)
+                clean_urls.append(url)
+        candidates = clean_urls
+        for fb in fallback_urls:
+            if fb not in seen:
+                seen.add(fb)
+                candidates.append(fb)
         if not candidates:
             continue
+        width, height = _douyin_play_dimensions(address, video, candidates[0])
         info['formats'].append({'format_id': f'douyin-{len(info["formats"]) + 1}', 'url': candidates[0],
                                 'backup_urls': candidates[1:4], 'ext': 'mp4',
-                                'width': address.get('width') or video.get('width'), 'height': address.get('height') or video.get('height'),
+                                'width': width, 'height': height,
                                 'filesize': positive(address.get('data_size')) or None,
                                 'tbr': positive(stream.get('bit_rate')) / 1000 or None,
                                 'vcodec': 'hevc' if stream.get('is_h265') else 'h264', 'acodec': 'aac'})
@@ -702,6 +748,35 @@ def weibo_json(opener, url):
 weibo_text = re.compile(r'<[^>]+>')
 
 
+def _weibo_status_has_video(status):
+    """检测微博条目是否包含视频内容（区分纯图文/实况图与视频帖）。"""
+    if not isinstance(status, dict):
+        return False
+    page_info = status.get('page_info')
+    if isinstance(page_info, dict):
+        page_type = str(page_info.get('type') or page_info.get('object_type') or '').lower()
+        if page_type in ('video', 'story'):
+            return True
+        media_info = page_info.get('media_info')
+        if isinstance(media_info, dict) and any(
+            isinstance(media_info.get(k), str) and media_info.get(k).startswith(('http://', 'https://', '//'))
+            for k in ('mp4_720p_mp4', 'mp4_hd_mp4', 'mp4_sd_url', 'stream_url_hd', 'stream_url', 'h5_url')
+        ):
+            return True
+        urls = page_info.get('urls')
+        if isinstance(urls, dict) and any(
+            isinstance(v, str) and v.startswith(('http://', 'https://', '//'))
+            for v in urls.values()
+        ):
+            return True
+    mix = status.get('mix_media_info')
+    if isinstance(mix, dict):
+        for item in (mix.get('items') or []):
+            if isinstance(item, dict) and str(item.get('type') or '').lower() == 'video':
+                return True
+    return False
+
+
 def weibo_post(url, cookie_file=''):
     """返回公开微博的文案与全部原图；自带图文页（微博的图片不在 yt-dlp 结果里）。"""
     mid = weibo_mid(url)
@@ -735,7 +810,7 @@ def weibo_post(url, cookie_file=''):
     if not status:
         return None
     for _ in range(3):
-        if status.get('pics') or (status.get('pic_infos') and status.get('pic_ids')):
+        if status.get('pics') or (status.get('pic_infos') and status.get('pic_ids')) or _weibo_status_has_video(status):
             break
         original = status.get('retweeted_status')
         if not isinstance(original, dict) or not original:
@@ -763,7 +838,7 @@ def weibo_post(url, cookie_file=''):
         published = ''
     return {'title': text[:200], 'description': text, 'author': author, 'images': images,
             'avatar': avatars[0] if avatars else '', 'avatar_candidates': avatars,
-            'published': published}
+            'published': published, 'has_video': _weibo_status_has_video(status)}
 
 
 def image_size(data):
@@ -1382,9 +1457,13 @@ def select_video_format(info, max_bytes):
     duration = positive(info.get('duration'))
     audio = [fmt for fmt in formats if fmt.get('vcodec') == 'none' and fmt.get('acodec') != 'none']
     candidates = []
+    over_resolution = over_budget = False
     for video in formats:
+        if video.get('vcodec') == 'none':
+            continue
         dimensions = [positive(video.get(key)) for key in ('width', 'height') if positive(video.get(key))]
-        if video.get('vcodec') == 'none' or (dimensions and min(dimensions) > 720):
+        if dimensions and min(dimensions) > 720:
+            over_resolution = True
             continue
         tracks = audio if video.get('acodec') == 'none' else [None]
         for sound in tracks:
@@ -1394,6 +1473,7 @@ def select_video_format(info, max_bytes):
                 continue
             sizes = [estimated_size(fmt, duration) for fmt in parts]
             if all(sizes) and sum(sizes) > max_bytes * 0.94:
+                over_budget = True
                 continue
             codec = str(video.get('vcodec') or '').lower()
             acodec = str((sound or video).get('acodec') or '').lower()
@@ -1408,7 +1488,9 @@ def select_video_format(info, max_bytes):
     if candidates:
         return max(candidates)[1]
     if formats and all(fmt.get('format_id') for fmt in formats):
-        raise ParseError('size')
+        if over_budget:
+            raise ParseError('size')
+        raise ParseError('resolution' if over_resolution else 'format')
     return 'bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/worst'
 
 
@@ -1418,6 +1500,7 @@ platform_labels = {
     'tiktok': ('TikTok', '#161823'), 'twitter': ('X', '#111111'), 'instagram': ('Instagram', '#C13584'),
     'facebook': ('Facebook', '#1877F2'), 'reddit': ('Reddit', '#FF4500'), 'acfun': ('AcFun', '#FD4C5D'),
     'zhihu': ('知乎', '#0066FF'), 'tieba': ('百度贴吧', '#3385FF'), 'wechat': ('微信公众号', '#07C160'),
+    'netease': ('网易云音乐', '#D43C33'),
 }
 
 icon_dir = Path(__file__).resolve().parent / 'platform-icons'
@@ -1598,6 +1681,78 @@ def download_asset(url, directory, name):
             return name
         except Exception:
             continue
+    return None
+
+
+AVATAR_CACHE_TTL_SECONDS = 6 * 3600
+AVATAR_CACHE_MAX_ENTRIES = 200
+
+
+def _avatar_cache_dir(directory):
+    env_dir = os.environ.get('QQBOT_AVATAR_CACHE_DIR', '').strip()
+    if env_dir:
+        return Path(env_dir)
+    return directory.parent / '.avatar-cache'
+
+
+def _avatar_cache_key(url):
+    normalized = ('https:' + url) if isinstance(url, str) and url.startswith('//') else str(url or '')
+    return hashlib.sha256(normalized.encode('utf-8')).hexdigest() + '.img'
+
+
+def _prune_avatar_cache(cache_dir, now=None, ttl=AVATAR_CACHE_TTL_SECONDS, max_entries=AVATAR_CACHE_MAX_ENTRIES):
+    try:
+        now = time.time() if now is None else now
+        entries = []
+        for item in cache_dir.iterdir():
+            if not item.is_file() or not item.name.endswith('.img'):
+                continue
+            try:
+                st = item.stat()
+            except OSError:
+                continue
+            if now - st.st_mtime > ttl:
+                item.unlink(missing_ok=True)
+            else:
+                entries.append((st.st_mtime, item))
+        if len(entries) > max_entries:
+            entries.sort(key=lambda pair: pair[0])
+            for _, stale in entries[:len(entries) - max_entries]:
+                stale.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def download_avatar_cached(urls_to_try, directory, name='avatar.jpg', cache_dir=None, ttl=AVATAR_CACHE_TTL_SECONDS):
+    """优先复用短期作者头像磁盘缓存，未命中再下载并原子回写缓存。"""
+    if not urls_to_try:
+        return None
+    target_cache = Path(cache_dir) if cache_dir else _avatar_cache_dir(directory)
+    now = time.time()
+    for url in urls_to_try:
+        if not isinstance(url, str) or not url:
+            continue
+        cached_path = target_cache / _avatar_cache_key(url)
+        try:
+            st = cached_path.stat()
+            if st.st_size > 0 and now - st.st_mtime <= ttl:
+                shutil.copyfile(cached_path, directory / name)
+                return name
+        except OSError:
+            pass
+    for url in urls_to_try:
+        saved = download_asset(url, directory, name)
+        if not saved:
+            continue
+        try:
+            target_cache.mkdir(parents=True, exist_ok=True)
+            tmp_path = target_cache / f'.tmp-{os.getpid()}-{random.randint(1000, 9999)}'
+            shutil.copyfile(directory / saved, tmp_path)
+            os.replace(tmp_path, target_cache / _avatar_cache_key(url))
+            _prune_avatar_cache(target_cache, now=now, ttl=ttl)
+        except OSError:
+            pass
+        return saved
     return None
 
 
@@ -1827,6 +1982,15 @@ def compose_card(directory, platform, kind, title, description, author, publishe
     else:
         for index, line in enumerate(time_lines):
             draw_text(draw, (pad, footer_top + size + 14 + index * 34), line, fonts['time'], subtle, anchor='lt')
+    # 带封面的卡片用高质量渐进式 JPEG（比无损 PNG 小 ~85%、编码快 ~10 倍，减少 QQ 上传触发 NapCat 10s 超时）；
+    # 无封面纯文字卡片保留 PNG，体积小且文字边缘锐利。
+    if files:
+        name = 'card.jpg'
+        try:
+            canvas.convert('RGB').save(directory / name, 'JPEG', quality=86, optimize=True, progressive=True)
+        except OSError:
+            return None
+        return name
     name = 'card.png'
     try:
         canvas.save(directory / name, 'PNG', optimize=True)
@@ -2599,6 +2763,261 @@ def video_slot(directory, enabled):
         os.close(fd)
 
 
+NETEASE_ALLOWED_HOSTS = ('music.163.com', 'y.music.163.com')
+NETEASE_HEADERS = {'Referer': 'https://music.163.com/', 'Origin': 'https://music.163.com'}
+
+
+def netease_url(url):
+    """展开 163cn.tv 短链并提取网易云 (kind, item_id)。"""
+    parsed = urlparse(url)
+    host = (parsed.hostname or '').lower()
+    if host == '163cn.tv' or host.endswith('.163cn.tv'):
+        _, _, final = read_public(url, 512 * 1024, 'text/html', {'Referer': 'https://music.163.com/'})
+        parsed = urlparse(final)
+        host = (parsed.hostname or '').lower()
+        if not (host == 'music.163.com' or host.endswith('.music.163.com')):
+            raise ParseError('unsupported')
+    route = parsed.fragment if parsed.fragment.startswith('/') else f"{parsed.path}{'?' + parsed.query if parsed.query else ''}"
+    match = re.search(r'^/(?:m/)?(song|playlist|album|mv|dj|program)(?:/(\d{1,20})|\?([^#]+))?', route, re.I)
+    if not match:
+        return None, None, url
+    kind = match.group(1).lower()
+    item_id = match.group(2) or (parse_qs(match.group(3) or '').get('id') or [''])[0]
+    if not re.fullmatch(r'\d{1,20}', str(item_id or '')):
+        return None, None, url
+    canonical = f'https://music.163.com/{kind}?id={item_id}'
+    return kind, item_id, canonical
+
+
+def _netease_json(endpoint):
+    data, _, _ = read_public(endpoint, 2 * 1024 * 1024, 'application/json,text/plain,*/*', NETEASE_HEADERS)
+    return json.loads(data.decode('utf-8', 'replace'))
+
+
+def _format_duration_ms(ms):
+    try:
+        sec = max(0, int(round(int(ms) / 1000)))
+    except (TypeError, ValueError):
+        return ''
+    if not sec:
+        return ''
+    m, s = divmod(sec, 60)
+    return f'{m}:{s:02d}'
+
+
+def _netease_download_audio(item_id, directory, max_bytes, max_duration):
+    """尝试下载网易云公开外链并转码为 192k AAC（audio.m4a）。
+
+    返回 (audio_name, reason, download_ms, mux_ms)：
+    - reason 为 '' 表示成功或未受限，'vip_limited' 表示 VIP/版权受限，'network_error' 表示网络或转码失败。
+    """
+    outer_url = f'https://music.163.com/song/media/outer/url?id={item_id}.mp3'
+    t_dl = time.monotonic()
+    try:
+        audio_bytes, ctype, final_url = read_public(
+            outer_url, min(max_bytes, 40 * 1024 * 1024), 'audio/*,application/octet-stream', NETEASE_HEADERS
+        )
+    except HTTPError as error:
+        dl_ms = round((time.monotonic() - t_dl) * 1000)
+        return None, ('vip_limited' if error.code in (403, 404) else 'network_error'), dl_ms, 0
+    except Exception:
+        dl_ms = round((time.monotonic() - t_dl) * 1000)
+        return None, 'network_error', dl_ms, 0
+    dl_ms = round((time.monotonic() - t_dl) * 1000)
+    ctype_l = (ctype or '').lower()
+    final_path = (urlparse(final_url or '').path or '').lower()
+    if (final_path == '/404' or len(audio_bytes) < 4096 or 'text/html' in ctype_l
+            or audio_bytes.lstrip()[:15].lower().startswith((b'<!doctype', b'<html', b'{'))):
+        return None, 'vip_limited', dl_ms, 0
+    src = directory / 'source_audio.mp3'
+    out = directory / 'audio.m4a'
+    src.write_bytes(audio_bytes)
+    t_mux = time.monotonic()
+    try:
+        subprocess.run(
+            ['ffmpeg', '-nostdin', '-v', 'error', '-y', '-protocol_whitelist', 'file,pipe',
+             '-i', str(src), '-t', str(max_duration), '-vn', '-threads', '2',
+             '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-movflags', '+faststart', str(out)],
+            capture_output=True, timeout=120, check=True
+        )
+        mux_ms = round((time.monotonic() - t_mux) * 1000)
+        if out.is_file() and 0 < out.stat().st_size <= max_bytes:
+            return 'audio.m4a', '', dl_ms, mux_ms
+    except Exception:
+        out.unlink(missing_ok=True)
+    finally:
+        src.unlink(missing_ok=True)
+    return None, 'network_error', dl_ms, round((time.monotonic() - t_mux) * 1000)
+
+
+def netease_post(url, directory, *, wants_video=True, allow_audio=True, max_bytes=40 * 1024 * 1024, max_duration=480):
+    """解析网易云单曲/歌单/专辑/电台/MV（单曲可选附带语音试听，MV 可选附带视频）。"""
+    t_meta = time.monotonic()
+    kind, item_id, canonical = netease_url(url)
+    if not kind or not item_id:
+        raise ParseError('unsupported')
+    title, description, author, cover_url, avatar_url = '', '', '', '', ''
+    video_formats = []
+    audio_file = None
+    audio_reason = ''
+    audio_download_ms = 0
+    audio_mux_ms = 0
+
+    if kind == 'song':
+        song = None
+        try:
+            body = _netease_json(f'https://music.163.com/api/song/detail/?id={item_id}&ids=%5B{item_id}%5D')
+            songs = body.get('songs') if isinstance(body, dict) else None
+            if isinstance(songs, list) and songs and isinstance(songs[0], dict):
+                song = songs[0]
+        except Exception:
+            song = None
+        parts = []
+        if song:
+            title = clean(song.get('name'), 200)
+            artists = [clean(a.get('name'), 60) for a in (song.get('artists') or song.get('ar') or []) if isinstance(a, dict) and a.get('name')]
+            author = clean(' / '.join(artists), 100)
+            album = song.get('album') or song.get('al') or {}
+            album_name = clean(album.get('name'), 120)
+            cover_url = album.get('picUrl') or ''
+            avatar_url = next((a.get('picUrl') or a.get('img1v1Url') or '' for a in (song.get('artists') or song.get('ar') or []) if isinstance(a, dict)), '')
+            dur_text = _format_duration_ms(song.get('duration') or song.get('dt'))
+            parts = [p for p in [f'歌手：{author}' if author else '', f'专辑：《{album_name}》' if album_name else '', f'时长：{dur_text}' if dur_text else ''] if p]
+        else:
+            meta = page_metadata(canonical)
+            title = clean(meta.get('title'), 200)
+            if meta.get('description'):
+                parts = [clean(meta.get('description'), 900)]
+            cover_url = meta.get('thumbnail') or ''
+        meta_ms = round((time.monotonic() - t_meta) * 1000)
+        if allow_audio:
+            audio_file, audio_reason, audio_download_ms, audio_mux_ms = _netease_download_audio(item_id, directory, max_bytes, max_duration)
+            if audio_reason == 'vip_limited':
+                parts.append('（VIP 或版权受限歌曲，仅展示信息）')
+        description = clean(' · '.join(parts), 1000)
+    elif kind == 'playlist':
+        pl = None
+        try:
+            body = _netease_json(f'https://music.163.com/api/v6/playlist/detail?id={item_id}&n=10')
+            pl = body.get('playlist') if isinstance(body, dict) else None
+        except Exception:
+            pl = None
+        if isinstance(pl, dict):
+            title = clean(pl.get('name'), 200)
+            creator = pl.get('creator') or {}
+            author = clean(creator.get('nickname'), 100)
+            avatar_url = creator.get('avatarUrl') or ''
+            cover_url = pl.get('coverImgUrl') or ''
+            tracks = [clean(t.get('name'), 60) for t in (pl.get('tracks') or [])[:6] if isinstance(t, dict) and t.get('name')]
+            track_count = pl.get('trackCount') or len(pl.get('trackIds') or [])
+            summary = [f'歌单共 {track_count} 首' if track_count else '网易云歌单']
+            if tracks:
+                summary.append('收录：' + '、'.join(tracks))
+            if pl.get('description'):
+                summary.append(clean(pl.get('description'), 300))
+            description = clean('\n'.join(summary), 1000)
+        else:
+            meta = page_metadata(canonical)
+            title, description, cover_url = clean(meta.get('title'), 200), clean(meta.get('description'), 1000), meta.get('thumbnail') or ''
+        meta_ms = round((time.monotonic() - t_meta) * 1000)
+    elif kind == 'album':
+        alb = None
+        top_songs = []
+        try:
+            body = _netease_json(f'https://music.163.com/api/v1/album/{item_id}')
+            if isinstance(body, dict) and body.get('code') == 200 and isinstance(body.get('album'), dict):
+                alb = body['album']
+                top_songs = body.get('songs') if isinstance(body.get('songs'), list) else []
+        except Exception:
+            alb = None
+        if isinstance(alb, dict):
+            title = clean(alb.get('name'), 200)
+            artists = [clean(a.get('name'), 60) for a in (alb.get('artists') or []) if isinstance(a, dict) and a.get('name')]
+            author = clean(' / '.join(artists) or clean((alb.get('artist') or {}).get('name'), 100), 100)
+            avatar_url = (alb.get('artist') or {}).get('picUrl') or ''
+            cover_url = alb.get('picUrl') or ''
+            song_list = top_songs or (alb.get('songs') or [])
+            songs = [clean(s.get('name'), 60) for s in song_list[:6] if isinstance(s, dict) and s.get('name')]
+            summary = [f'专辑共 {alb.get("size") or len(song_list)} 首' if (alb.get('size') or song_list) else '网易云专辑']
+            if songs:
+                summary.append('曲目：' + '、'.join(songs))
+            description = clean('\n'.join(summary), 1000)
+        else:
+            meta = page_metadata(canonical)
+            title, description, cover_url = clean(meta.get('title'), 200), clean(meta.get('description'), 1000), meta.get('thumbnail') or ''
+        meta_ms = round((time.monotonic() - t_meta) * 1000)
+    elif kind in ('dj', 'program'):
+        prog = None
+        try:
+            body = _netease_json(f'https://music.163.com/api/dj/program/detail?id={item_id}')
+            if isinstance(body, dict) and isinstance(body.get('program'), dict):
+                prog = body['program']
+        except Exception:
+            prog = None
+        if isinstance(prog, dict):
+            title = clean(prog.get('name'), 200)
+            dj = prog.get('dj') or {}
+            author = clean(dj.get('nickname') or (prog.get('radio') or {}).get('name'), 100)
+            avatar_url = dj.get('avatarUrl') or ''
+            cover_url = prog.get('coverUrl') or (prog.get('radio') or {}).get('picUrl') or ''
+            dur_text = _format_duration_ms(prog.get('duration'))
+            radio_name = clean((prog.get('radio') or {}).get('name'), 100)
+            parts = [p for p in [f'播客：{radio_name}' if radio_name else '', f'时长：{dur_text}' if dur_text else '', clean(prog.get('description'), 400)] if p]
+            description = clean(' · '.join(parts), 1000)
+        else:
+            meta = page_metadata(canonical)
+            title, description, cover_url = clean(meta.get('title'), 200), clean(meta.get('description'), 1000), meta.get('thumbnail') or ''
+        meta_ms = round((time.monotonic() - t_meta) * 1000)
+    elif kind == 'mv':
+        mv = None
+        try:
+            body = _netease_json(f'https://music.163.com/api/mv/detail?id={item_id}&type=mp4')
+            mv = body.get('data') if isinstance(body, dict) else None
+        except Exception:
+            mv = None
+        if isinstance(mv, dict):
+            title = clean(mv.get('name'), 200)
+            author = clean(mv.get('artistName'), 100)
+            cover_url = mv.get('cover') or ''
+            description = clean(mv.get('briefDesc') or mv.get('desc') or (f'歌手：{author}' if author else ''), 1000)
+            brs = mv.get('brs') or {}
+            if isinstance(brs, dict):
+                # 遵循 720p 优先策略，1080p 作为兜底候选。
+                for res in ('720', '480', '240', '1080'):
+                    mv_url = brs.get(res)
+                    if isinstance(mv_url, str) and mv_url.startswith(('http://', 'https://')):
+                        video_formats.append({'format_id': f'mv-{res}', 'url': mv_url, 'height': int(res), 'ext': 'mp4'})
+        else:
+            meta = page_metadata(canonical)
+            title, description, cover_url = clean(meta.get('title'), 200), clean(meta.get('description'), 1000), meta.get('thumbnail') or ''
+        if wants_video and not video_formats:
+            raise ParseError('format')
+        meta_ms = round((time.monotonic() - t_meta) * 1000)
+    else:
+        meta = page_metadata(canonical)
+        title, description, cover_url = clean(meta.get('title'), 200), clean(meta.get('description'), 1000), meta.get('thumbnail') or ''
+        meta_ms = round((time.monotonic() - t_meta) * 1000)
+
+    if not title and not description and not audio_file and not video_formats:
+        raise ParseError('unsupported')
+    result = {
+        'title': title or '网易云音乐分享',
+        'description': description,
+        'author': author,
+        'images': [],
+        'cover_url': cover_url,
+        'avatar_url': avatar_url,
+        'kind': kind,
+        'audio': audio_file,
+        'audio_reason': audio_reason,
+        'video_formats': video_formats,
+        'meta_ms': meta_ms,
+        'download_ms': audio_download_ms,
+        'mux_ms': audio_mux_ms,
+    }
+    return result
+
+
 def parse(input_data):
     global opener
     t_start = time.monotonic()
@@ -2629,6 +3048,91 @@ def parse(input_data):
     # The group may disable video parsing: then never download a video, only read page metadata.
     wants_video = bool(input_data.get('video')) and input_data.get('allowVideo', True)
     timings = {'mode': 'meta'}
+    if input_data['platform'] == 'netease':
+        with contextlib.redirect_stdout(sys.stderr):
+            ne = netease_post(
+                input_data['url'], directory,
+                wants_video=wants_video, allow_audio=bool(input_data.get('allowAudio')),
+                max_bytes=max_bytes, max_duration=max_duration
+            )
+            timings['mode'] = 'netease_' + ne['kind']
+            timings['metaMs'] = ne.get('meta_ms', round((time.monotonic() - t_start) * 1000))
+            if ne.get('download_ms'):
+                timings['downloadMs'] = ne['download_ms']
+            if ne.get('mux_ms'):
+                timings['muxMs'] = ne['mux_ms']
+            out = {'title': ne['title'], 'description': ne['description'], 'author': ne['author'], 'images': []}
+
+            def fetch_assets():
+                with ThreadPoolExecutor(max_workers=2) as asset_pool:
+                    av_fut = asset_pool.submit(download_avatar_cached, [ne['avatar_url']], directory, 'avatar.jpg') if ne['avatar_url'] else None
+                    cv_fut = asset_pool.submit(download_asset, ne['cover_url'], directory, 'cover.jpg') if ne['cover_url'] else None
+                    return (av_fut.result() if av_fut else None), (cv_fut.result() if cv_fut else None)
+
+            if ne['kind'] == 'mv' and wants_video and ne['video_formats']:
+                wait_started = time.monotonic()
+                with video_slot(directory, input_data.get('serializeVideo')), ThreadPoolExecutor(max_workers=1) as card_pool:
+                    timings['videoWaitMs'] = round((time.monotonic() - wait_started) * 1000)
+                    def build_mv_card():
+                        tc0 = time.monotonic()
+                        av, cv = fetch_assets()
+                        c = compose_card(directory, 'netease', 'video', out['title'], out['description'] or out['title'],
+                                         out['author'], '', [cv] if cv else [], av, allow_empty=True)
+                        return c, round((time.monotonic() - tc0) * 1000)
+                    card_future = card_pool.submit(build_mv_card)
+                    t_dl = time.monotonic()
+                    try:
+                        download_from_candidates([fmt['url'] for fmt in ne['video_formats']], directory / 'source.mp4', max_bytes, referer='https://music.163.com/')
+                    except ParseError:
+                        raise
+                    except Exception as error:
+                        if any(f.is_file() and f.stat().st_size >= max_bytes for f in directory.iterdir()):
+                            raise ParseError('size') from None
+                        raise ParseError(error_code(error)) from None
+                    timings['downloadMs'] = round((time.monotonic() - t_dl) * 1000)
+                    t_mux = time.monotonic()
+                    try:
+                        source = directory / 'source.mp4'
+                        if not source.is_file() or source.stat().st_size > max_bytes:
+                            raise ParseError('size' if source.is_file() else 'output')
+                        details = _probe_media(source)
+                        duration = float(details.get('format', {}).get('duration') or 0)
+                        if duration <= 0 or duration > max_duration:
+                            raise ParseError('duration')
+                        streams = details.get('streams') or []
+                        if not any(stream.get('codec_type') == 'video' for stream in streams):
+                            raise ParseError('output')
+                        codecs = _codec_args(streams)
+                        subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-protocol_whitelist', 'file,pipe',
+                                        '-i', str(source), '-map', '0:v:0', '-map', '0:a:0?', *codecs,
+                                        '-movflags', '+faststart', str(directory / 'video.mp4')], capture_output=True, timeout=120, check=True)
+                        output_video = directory / 'video.mp4'
+                        if not output_video.is_file() or output_video.stat().st_size > max_bytes:
+                            raise ParseError('size' if output_video.is_file() else 'output')
+                    except ParseError:
+                        raise
+                    except Exception as error:
+                        raise ParseError(error_code(error)) from None
+                    timings['muxMs'] = round((time.monotonic() - t_mux) * 1000)
+                    out['video'] = 'video.mp4'
+                    out['duration'] = duration
+                    card, card_ms = card_future.result()
+                    timings['cardMs'] = card_ms
+                    if card:
+                        out['card'] = card
+            else:
+                if ne.get('audio'):
+                    out['audio'] = ne['audio']
+                t_card = time.monotonic()
+                avatar_file, cover_file = fetch_assets()
+                card = compose_card(directory, 'netease', 'photo',
+                                    out['title'], out['description'] or out['title'], out['author'], '',
+                                    [cover_file] if cover_file else [], avatar_file, allow_empty=True)
+                timings['cardMs'] = round((time.monotonic() - t_card) * 1000)
+                if card:
+                    out['card'] = card
+            out['timings'] = timings
+            return out
     with contextlib.redirect_stdout(sys.stderr):
         if input_data['platform'] == 'twitter':
             info = twitter_info(url, allow_video=wants_video)
@@ -2659,8 +3163,21 @@ def parse(input_data):
                 extraction_error = error.code
             except Exception as error:
                 extraction_error = error_code(error)
+        weibo = None
+        weibo_direct_info = False
+        if input_data['platform'] == 'weibo':
+            # 先读微博作品接口判断是否为纯图文；纯图文直接跳过 yt-dlp，避免无效提取耗时。
+            try:
+                weibo = weibo_post(input_data['url'], str(cookies) if cookies.is_file() else '')
+                if weibo and not weibo.get('has_video'):
+                    weibo_direct_info = True
+                    timings['mode'] = 'weibo_direct'
+            except ParseError:
+                raise
+            except Exception:
+                weibo = None
         if wants_video and input_data['platform'] != 'twitter' and (not dynamic or dynamic.get('video_url')) \
-                and not douyin_direct_info and not bilibili_direct_info:
+                and not douyin_direct_info and not bilibili_direct_info and not weibo_direct_info:
             YoutubeDL = _load_ytdlp()
             try:
                 with YoutubeDL(options) as ydl:
@@ -2678,18 +3195,10 @@ def parse(input_data):
                 info['thumbnail'] = extracted['thumbnail']
             if extracted.get('direct_bilibili'):
                 info['direct_bilibili'] = True
-        weibo = None
-        if input_data['platform'] == 'weibo':
-            # 微博图文帖没有视频格式，yt-dlp 会当作不支持；改用访客接口取文案与全部原图。
-            try:
-                weibo = weibo_post(input_data['url'], str(cookies) if cookies.is_file() else '')
-            except ParseError:
-                raise
-            except Exception:
-                weibo = None
         if not isinstance(info, dict):
             info = {'title': weibo['title'], 'description': weibo['description'], 'uploader': weibo['author'],
-                    'thumbnails': [{'url': url} for url in weibo['images']]} if weibo else page_metadata(url)
+                    'thumbnails': [{'url': url} for url in weibo['images']],
+                    'has_video': bool(weibo.get('has_video'))} if weibo else page_metadata(url)
         elif weibo:
             # 视频帖也可能带图，图文信息以访客接口为准补全。
             if not info.get('title'):
@@ -2728,7 +3237,7 @@ def parse(input_data):
                 avatar_url = bilibili_avatar(info.get('uploader_id') or info.get('channel_id'))
                 if avatar_url:
                     urls_to_try.append(avatar_url)
-            return next((name for name in (download_asset(u, directory, 'avatar.jpg') for u in urls_to_try) if name), None)
+            return download_avatar_cached(urls_to_try, directory, 'avatar.jpg')
 
         if formats and wants_video:
             if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming') or (info.get('duration') or 0) > max_duration:
@@ -2848,8 +3357,11 @@ def parse(input_data):
             # With video parsing disabled the group only gets the title and description.
             if not known_video:
                 images_started = time.monotonic()
-                avatar_file = resolve_avatar()
-                result['images'] = download_images(info, directory, max_bytes, input_data['platform'])
+                with ThreadPoolExecutor(max_workers=2) as asset_pool:
+                    avatar_future = asset_pool.submit(resolve_avatar)
+                    images_future = asset_pool.submit(download_images, info, directory, max_bytes, input_data['platform'])
+                    result['images'] = images_future.result()
+                    avatar_file = avatar_future.result()
                 timings['downloadMs'] = round((time.monotonic() - images_started) * 1000)
                 # 记录实际拿到的像素尺寸，便于判断画质瓶颈在来源、CDN 还是 QQ 转码。
                 sizes = []

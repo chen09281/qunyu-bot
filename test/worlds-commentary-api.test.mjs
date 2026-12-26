@@ -61,7 +61,7 @@ async function createAppFixture(t) {
     bilibiliAutoStart: false,
     douyinAutoStart: false
   });
-  app.store.save({ enabled: true, allowedGroups: [{ id: '10001', ds: true, video: false }], allowedPrivateUsers: ['1219853295'] });
+  app.store.save({ enabled: true, allowedGroups: [{ id: '10001', ds: true, video: false }], allowedPrivateUsers: ['200001'] });
   const privateSent = [];
   app.bot.onebot = async (action, params) => {
     if (action === 'send_group_msg') sent.push(params);
@@ -161,30 +161,30 @@ test('世界赛实时解说后端 API (/api/worlds-commentary*) 鉴权、配置�
   });
   assert.equal(unallowedPriv.status, 400);
 
-  // 白名单私聊 1219853295 启动 120 秒等待/回放测试 -> 只发送私聊消息且保留测试时长
+  // 白名单私聊 200001 启动 120 秒等待/回放测试 -> 只发送私聊消息且保留测试时长
   const sentBeforePriv = sent.length;
   const privStart = await fetch(`${url}/api/worlds-commentary/start`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ targetKey: 'private:1219853295', mode: 'live', durationSeconds: 120 })
+    body: JSON.stringify({ targetKey: 'private:200001', mode: 'live', durationSeconds: 120 })
   });
   assert.equal(privStart.status, 200);
   const privBody = await privStart.json();
-  assert.equal(privBody.session.groupId, 'private:1219853295');
+  assert.equal(privBody.session.groupId, 'private:200001');
   assert.equal(privBody.session.targetType, 'private');
   assert.equal(privBody.session.testDurationSeconds, 120);
   assert.equal(sent.length, sentBeforePriv);
   assert.equal(privateSent.length, 1);
-  assert.equal(String(privateSent[0].user_id), '1219853295');
+  assert.equal(String(privateSent[0].user_id), '200001');
 
-  // 将 1219853295 移出私聊白名单 -> 私聊会话同步关闭
+  // 将 200001 移出私聊白名单 -> 私聊会话同步关闭
   const privDisable = await fetch(`${url}/api/config`, {
     method: 'PUT',
     headers,
     body: JSON.stringify({ allowedPrivateUsers: [] })
   });
   assert.equal(privDisable.status, 200);
-  assert.equal(app.worldsCommentaryStore.getSession('private:1219853295')?.active, false);
+  assert.equal(app.worldsCommentaryStore.getSession('private:200001')?.active, false);
 });
 
 test('useConsole 前端管理世界赛解说页面路由、管理员增删与群控操作', async t => {
@@ -273,12 +273,12 @@ test('useConsole 前端管理世界赛解说页面路由、管理员增删与群
   await c.addWorldsAdminQq('666888999');
   assert.deepEqual(c.state.worldsCommentary.settings.adminQqs, ['666888999']);
 
-  await c.startWorldsSession({ targetKey: 'private:1219853295', mode: 'replay', query: 'BLG', durationSeconds: 120 });
+  await c.startWorldsSession({ targetKey: 'private:200001', mode: 'replay', query: 'BLG', durationSeconds: 120 });
   assert.equal(c.state.worldsCommentary.stats.activeSessionCount, 1);
-  assert.equal(startedPayloads[0].targetKey, 'private:1219853295');
+  assert.equal(startedPayloads[0].targetKey, 'private:200001');
   assert.equal(startedPayloads[0].durationSeconds, 120);
 
-  await c.stopWorldsSession('private:1219853295');
+  await c.stopWorldsSession('private:200001');
   assert.equal(c.state.worldsCommentary.stats.activeSessionCount, 0);
 
   await c.removeWorldsAdminQq('666888999');

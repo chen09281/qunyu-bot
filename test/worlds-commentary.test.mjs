@@ -565,7 +565,7 @@ test('未开赛自动进入 waiting 守候并于开赛切换 live，以及 /解�
   service.close();
 });
 
-test('私聊目标 (private:1219853295) 与 2 分钟回放测试：只发私聊、自动注入私聊战况上下文并于到期后自动收工', async t => {
+test('私聊目标 (private:200001) 与 2 分钟回放测试：只发私聊、自动注入私聊战况上下文并于到期后自动收工', async t => {
   assert.deepEqual(parseTargetKey('10001'), {
     targetKey: '10001',
     isPrivate: false,
@@ -574,13 +574,13 @@ test('私聊目标 (private:1219853295) 与 2 分钟回放测试：只发私聊�
     groupId: '10001',
     userId: ''
   });
-  assert.deepEqual(parseTargetKey('private:1219853295'), {
-    targetKey: 'private:1219853295',
+  assert.deepEqual(parseTargetKey('private:200001'), {
+    targetKey: 'private:200001',
     isPrivate: true,
     targetType: 'private',
-    targetId: '1219853295',
+    targetId: '200001',
     groupId: '',
-    userId: '1219853295'
+    userId: '200001'
   });
   assert.equal(parseTargetKey('private:abc'), null);
 
@@ -610,7 +610,7 @@ test('私聊目标 (private:1219853295) 与 2 分钟回放测试：只发私聊�
       webSearchEnabled: false,
       cooldownSeconds: 0,
       allowedGroups: [{ id: '10001', ds: true, video: false }],
-      allowedPrivateUsers: ['1219853295', '99999'],
+      allowedPrivateUsers: ['200001', '99999'],
       personaMode: 'tavern'
     }
   };
@@ -622,7 +622,7 @@ test('私聊目标 (private:1219853295) 与 2 分钟回放测试：只发私聊�
     description: '私聊陪看世界赛的虚拟搭档',
     scenario: '和管理员一对一私聊看 S 赛回放'
   });
-  tavern.bindCharacter({ isPrivate: true, userId: '1219853295' }, card.id);
+  tavern.bindCharacter({ isPrivate: true, userId: '200001' }, card.id);
 
   const bot = new Bot(store);
   bot.tavernManager = tavern;
@@ -696,7 +696,7 @@ test('私聊目标 (private:1219853295) 与 2 分钟回放测试：只发私聊�
   };
 
   const worldsStore = new WorldsCommentaryStore(dir);
-  worldsStore.addAdminQq('1219853295');
+  worldsStore.addAdminQq('200001');
   const service = new WorldsCommentaryService({
     store: worldsStore,
     lolesports: mockApi,
@@ -726,21 +726,21 @@ test('私聊目标 (private:1219853295) 与 2 分钟回放测试：只发私聊�
   assert.match(privateSent[0].message[0].data.text, /解说管理员名单/);
   assert.equal(worldsStore.getSession('private:99999'), null);
 
-  // 管理员私聊 1219853295 发送 /解说 测试 BLG 2
+  // 管理员私聊 200001 发送 /解说 测试 BLG 2
   await bot.receive({
     post_type: 'message',
     message_type: 'private',
     self_id: 90001,
-    user_id: 1219853295,
+    user_id: 200001,
     message_id: 2,
     sender: { nickname: '测试管理员' },
     message: [{ type: 'text', data: { text: '/解说 测试 BLG 2' } }]
   });
 
-  const privSession = worldsStore.getSession('private:1219853295');
+  const privSession = worldsStore.getSession('private:200001');
   assert.ok(privSession?.active);
   assert.equal(privSession.targetType, 'private');
-  assert.equal(privSession.targetId, '1219853295');
+  assert.equal(privSession.targetId, '200001');
   assert.equal(privSession.mode, 'replay');
   assert.equal(privSession.testDurationSeconds, 120);
   assert.equal(privSession.replayStepSeconds, 240);
@@ -755,7 +755,7 @@ test('私聊目标 (private:1219853295) 与 2 分钟回放测试：只发私聊�
     post_type: 'message',
     message_type: 'private',
     self_id: 90001,
-    user_id: 1219853295,
+    user_id: 200001,
     message_id: 3,
     sender: { nickname: '测试管理员' },
     message: [{ type: 'text', data: { text: '现在局势怎么样？' } }]
@@ -768,9 +768,9 @@ test('私聊目标 (private:1219853295) 与 2 分钟回放测试：只发私聊�
   assert.match(followUpSys, /BLG vs T1/);
 
   // 模拟到达 2 分钟测试期限 -> 下一次 tick/poll 自动发送结束总结并关闭会话
-  worldsStore.upsertSession('private:1219853295', { expiresAt: Date.now() - 100 });
-  await service.pollGroup('private:1219853295');
-  assert.equal(worldsStore.getSession('private:1219853295').active, false);
+  worldsStore.upsertSession('private:200001', { expiresAt: Date.now() - 100 });
+  await service.pollGroup('private:200001');
+  assert.equal(worldsStore.getSession('private:200001').active, false);
   assert.equal(groupSent.length, 0, '全程不能向群聊发消息');
   assert.equal(privateSent.length, 5);
   assert.match(privateSent[4].message[0].data.text, /120 秒世界赛回放测试结束.*共播报 1 条解说/);

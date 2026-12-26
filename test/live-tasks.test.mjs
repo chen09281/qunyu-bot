@@ -33,6 +33,9 @@ test('管理员实时查看问题，长思考超过 2 MiB 后仍发送答案，�
   assert.equal(Object.hasOwn(live.tasks[0], 'reasoning'), false); assert.equal(JSON.stringify(live).includes('SYNTHETIC_LIVE_KEY'), false);
   assert.equal(JSON.stringify(app.bot.status()).includes('外部 DS 实际返回'), false); assert.equal(JSON.stringify(app.bot.status()).includes('当前问题'), false);
   const log = app.bot.logs[0]; assert.equal(JSON.stringify(app.bot.logDetail(log.id)).includes('外部 DS 实际返回'), false);
+  assert.equal(log.id, live.selected.id);
+  const byId = await (await fetch(base + 'logs?q=' + live.selected.id, { headers })).json();
+  assert.deepEqual(byId.items.map(item => item.id), [live.selected.id]);
   const longReasoning = packet({ reasoning_content: '外部 DS 实际返回的思考 '.repeat(2000) }).repeat(60);
   assert.ok(Buffer.byteLength(longReasoning) > 2 * 1024 * 1024); stream.write(longReasoning);
   stream.write(packet({ content: '最终回答' }, { finish_reason: 'stop' })); stream.end('data: [DONE]\n\n');

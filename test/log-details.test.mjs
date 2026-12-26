@@ -37,12 +37,16 @@ test('详情区分生成中、发送失败、模型失败和取消发送，保�
   const s = store(), bot = new Bot(s), job = { event: event(), prompt: '测试', config: { ...s.config, maxReplyLength: 3 } };
   let release;
   bot.completion = () => new Promise(resolve => { release = resolve; });
-  bot.onebot = async () => { throw new Error('发送失败'); };
+  bot.onebot = async () => { throw Object.assign(new Error('发送失败'), { code: 'ONEBOT_FAILURE', errorKind: 'rejected' }); };
   const pending = bot.run(job);
   assert.equal(bot.logDetail(bot.logs[0].id).replyStatus, 'generating');
   release({ text: '完整生成的回答' }); await pending;
   let detail = bot.logDetail(bot.logs[0].id);
   assert.equal(detail.replyStatus, 'send_failed'); assert.equal(detail.replyMessage, '完整生\n…（回复已截断）');
+  bot.completion = async () => ({ text: '未确认' });
+  bot.onebot = async () => { throw new Error('未知发送结果'); };
+  await bot.run(job);
+  assert.equal(bot.logDetail(bot.logs[0].id).replyStatus, 'send_uncertain');
   bot.completion = async () => { throw new Error('模型超时'); };
   await bot.run(job);
   detail = bot.logDetail(bot.logs[0].id);
@@ -73,7 +77,29 @@ test('忽略消息仍可查看详情，超长正文有边界，日志淘汰同�
   bot.close();
 });
 
-test('详情 API 要求管理员登录，返回单条正文和最新状态，过期记录返回 404', async t => {
+test('切回原账号时，运行中和排队中的旧回复都不得发送', async t => {
+  const s = store(), bot = new Bot(s), gate = Promise.withResolvers();
+  t.after(() => bot.close());
+  const sent = [];
+  bot.request = async (url, body) => { sent.push(body); return { status: 'ok', retcode: 0, data: { message_id: 1 } }; };
+  let calls = 0;
+  bot.completion = () => { calls++; return gate.promise; };
+  s.config.cooldownSeconds = 0;
+  assert.ok(bot.receive(event()).accepted);
+  assert.ok(bot.receive({ ...event(), message_id: 8 }).accepted);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(bot.queue.length, 1);
+  bot.selfId = '10009';
+  bot.selfId = '10001';
+  gate.resolve({ text: '上次登录的回复' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(bot.active, 0);
+  assert.equal(bot.queue.length, 0);
+  assert.equal(calls, 1);
+  assert.deepEqual(sent, []);
+});
+
+test('详情 API 要求管理员登录，内存淘汰后读 SQLite，真正过期才返回 404', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'qqbot-log-api-'));
   const app = await createApplication({ dataDir, initialPassword: 'test1234' });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
@@ -90,6 +116,9 @@ test('详情 API 要求管理员登录，返回单条正文和最新状态，过
   const status = await (await fetch(`${url}/api/status`, { headers })).json();
   assert.equal(JSON.stringify(status).includes('请解释'), false);
   for (let i = 0; i < 200; i++) app.bot.log('info', '系统事件');
+  assert.equal(app.bot.logDetails.has(id), false);
+  assert.equal((await (await fetch(route, { headers })).json()).receivedMessage, detail.receivedMessage);
+  app.runtimeLogs.prune(Date.now() + 15 * 86400000);
   assert.equal((await fetch(route, { headers })).status, 404);
   assert.equal((await fetch(`${url}/api/logs/not-an-id`, { headers })).status, 404);
 });

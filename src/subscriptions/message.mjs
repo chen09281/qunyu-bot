@@ -59,10 +59,13 @@ export async function renderLinkStyleCard(entry, item, pictures, avatar, { signa
       title: data.title, description: data.body.replace(/https?:\/\/[^\s<>]+/g, '（链接见原文）'),
       author: data.name, published: [data.timestamp, data.type].filter(Boolean).join(' · ') }, { signal, timeout: 20, cwd: directory });
     signal?.throwIfAborted();
-    const path = join(directory, 'card.png');
-    if (result.card !== 'card.png' || statSync(path).size > 10 * 1024 * 1024) throw new Error('解析卡片无效');
+    const cardName = result?.card === 'card.jpg' || result?.card === 'card.png' ? result.card : '';
+    const path = cardName ? join(directory, cardName) : '';
+    if (!cardName || statSync(path).size > 10 * 1024 * 1024) throw new Error('解析卡片无效');
     const bytes = readFileSync(path);
-    if (bytes.length < 24 || !bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) throw new Error('解析卡片格式无效');
+    const validPng = bytes.length >= 24 && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'));
+    const validJpeg = bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    if (cardName === 'card.png' ? !validPng : !validJpeg) throw new Error('解析卡片格式无效');
     return 'base64://' + bytes.toString('base64');
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }

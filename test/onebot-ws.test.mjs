@@ -191,15 +191,20 @@ test('OneBot11 反向 WebSocket：鉴权、事件上报、分片帧、RPC echo �
 
   // 3. 远程模式 status() 在未配置 WebUI 时仍通过反向 WS 准确判定在线
   const probePromise = app.napcat.status(true);
-  const req1 = await client.nextMessage();
-  const req2 = await client.nextMessage();
-  for (const req of [req1, req2]) {
+  const actions = new Set();
+  for (let i = 0; i < 3; i++) {
+    const req = await client.nextMessage();
+    actions.add(req.action);
+    if (req.action === 'get_group_list') {
+      client.sendJson({ status: 'ok', retcode: 0, echo: req.echo, data: [] });
+    }
     if (req.action === 'get_status') {
       client.sendJson({ status: 'ok', retcode: 0, echo: req.echo, data: { online: true, good: true } });
     } else if (req.action === 'get_login_info') {
       client.sendJson({ status: 'ok', retcode: 0, echo: req.echo, data: { user_id: 123456789, nickname: '家宽机器人' } });
     }
   }
+  assert.deepEqual(actions, new Set(['get_group_list', 'get_status', 'get_login_info']));
   const remoteStatus = await probePromise;
   assert.equal(remoteStatus.qq.state, 'online');
   assert.equal(remoteStatus.onebot.transport, 'ws');

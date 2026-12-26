@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanGroupReply } from './reply.mjs';
@@ -19,8 +20,8 @@ import { readChatResponse, readChunkWithIdleTimeout, toolReasoningSymbol } from 
 import { LiveTasks } from './live-tasks.mjs';
 import { PromptAssembler } from './tavern/prompt-assembler.mjs';
 import { matchEmotionTriggers, emotionScopeKey } from './tavern/emotions.mjs';
-import { redactSecrets } from './security.mjs';
-import { onebotFailureInfo, onebotRequestError, onebotResponseError } from './onebot-errors.mjs';
+import { redactLogField, redactSecrets } from './security.mjs';
+import { hasValidMessageReceipt, isSendReceiptAction, onebotFailureInfo, onebotRequestError, onebotResponseError } from './onebot-errors.mjs';
 import { BotHelpImage, globalHelpText, parseGlobalHelpCommand, pruneTimestampMap } from './command-utils.mjs';
 import { extractForwardId, readForwardThread } from './forward-reader.mjs';
 import { readMessageAttachments } from './file-reader.mjs';
@@ -29,6 +30,8 @@ import { AgentToolRunner, AGENT_TOOL_NAMES, agentToolsPlan, agentToolsSystemProm
 import { RecentImages } from './recent-images.mjs';
 import { LinkPipeline } from './link-pipeline.mjs';
 
+const ACCOUNT_GUARDED_ACTIONS = new Set(['upload_group_file', 'upload_private_file']);
+const validQqAccount = value => /^\d{5,20}$/.test(String(value ?? ''));
 const linkGroup = event => [event.self_id, event.group_id].join(':');
 const linkKey = (event, link) => linkGroup(event) + ':' + link.url;
 const REVERSE_IMAGE_FOLLOWUP_RE = /(?:继续搜|再搜|识图|以图搜图|谷歌|google|百度|原图|出处|哪位|哪个博主|什么角色|是谁|coser|cos)/i;
@@ -250,9 +253,14 @@ export class Bot {
     this.links = links; this.linkPipeline = new LinkPipeline(); this.linkSeen = new Map(); this.linkCooldowns = new Map();
     this.conversations = conversations; this.activeConversations = new Set();
     this.groupChat = new GroupChat(chatOptions);
-    this.startedAt = Date.now(); this.lastEventAt = null; this.lastMessageAt = null; this.lastWebhookAuthFailureAt = 0; this.selfId = null;
+    this.startedAt = Date.now(); this.lastEventAt = null; this.lastMessageAt = null; this.lastWebhookAuthFailureAt = 0;
+    this._selfId = null; this.accountLoggedOut = false; this.accountGeneration = 0;
+    this.accountTasks = new AsyncLocalStorage();
     this.stats = { received: 0, triggered: 0, replied: 0, failed: 0, ignored: 0, tokens: 0, linksParsed: 0, linksFailed: 0, linksPartial: 0, linkCacheHits: 0, linkShared: 0, videosSent: 0 };
-    this.logs = []; this.logDetails = new Map(); this.seen = new Map(); this.cooldowns = new Map();
+    this.runtimeLogs = chatOptions.runtimeLogs || null;
+    this.groupHealth = chatOptions.groupHealth || null;
+    this.logs = this.runtimeLogs ? this.runtimeLogs.recent(200) : [];
+    this.logDetails = new Map(); this.seen = new Map(); this.cooldowns = new Map();
     this.active = 0; this.queue = []; this.controllers = new Set(); this.closed = false;
     this.liveTasks = new LiveTasks();
     this.tavernStickerState = new Map();
@@ -265,16 +273,112 @@ export class Bot {
       douyinChallenge: chatOptions.douyinChallenge || null
     });
   }
+  get selfId() { return this._selfId; }
+  set selfId(value) { this.setActiveSelfId(value); }
+  setActiveSelfId(value) {
+    if (value === '') {
+      const prev = validQqAccount(this._selfId) ? this._selfId : null;
+      if (this._selfId !== '' || !this.accountLoggedOut) {
+        this._selfId = '';
+        this.accountLoggedOut = true;
+        this.accountGeneration++;
+        if (prev) {
+          this.log('warn', `QQ 账号（${prev}）已退出登录，取消旧账号待发送任务`, { source: 'qq_account_switch', previousSelfId: prev });
+          this.cancelPendingLinksForAccount(prev);
+        }
+        this.onAccountChanged?.(null, prev);
+      }
+      return;
+    }
+    if (!validQqAccount(value)) return;
+    const next = String(value);
+    if (this._selfId === next && !this.accountLoggedOut) return;
+    const prev = validQqAccount(this._selfId) ? this._selfId : null;
+    this._selfId = next;
+    this.accountLoggedOut = false;
+    this.accountGeneration++;
+    if (prev && prev !== next) {
+      this.log('warn', `QQ 登录账号已切换（${prev} → ${next}），取消旧账号待发送任务`, { source: 'qq_account_switch', previousSelfId: prev, selfId: next });
+      this.cancelPendingLinksForAccount(prev);
+    }
+    this.onAccountChanged?.(next, prev);
+  }
+  // Event handlers and background jobs can cross many awaits before calling OneBot.
+  withAccountTask(task, generation = this.accountGeneration) {
+    return this.accountTasks.run(generation, task);
+  }
+  isSelfIdCurrent(expectedSelfId, generation = this.accountTasks?.getStore()) {
+    if (this.closed || this.accountLoggedOut || (generation != null && generation !== this.accountGeneration)) return false;
+    if (!validQqAccount(expectedSelfId)) return true;
+    const expected = String(expectedSelfId);
+    if (this._selfId && this._selfId !== expected) return false;
+    const wsSelf = this.onebotWs?.isConnected?.() ? String(this.onebotWs.status?.()?.selfId || '') : '';
+    if (validQqAccount(wsSelf) && wsSelf !== expected) return false;
+    return true;
+  }
+  cancelPendingLinksForAccount(accountId) {
+    const target = String(accountId || '');
+    for (const record of this.linkSeen.values()) {
+      if (record.pending && (!target || record.selfId === target)) record.cancelled = true;
+    }
+  }
   log(level, message, fields = {}, details) {
     const entry = { id: randomUUID(), time: new Date().toISOString(), level, message: redactSecrets(message), ...fields };
     this.logs.unshift(entry);
     if (details) { entry.hasDetails = true; this.logDetails.set(entry.id, details); }
     while (this.logs.length > 200) this.logDetails.delete(this.logs.pop().id);
+    this.runtimeLogs?.upsert?.(entry, details);
     return entry;
+  }
+  commitLog(entry, details) {
+    if (!entry) return;
+    if (details) entry.hasDetails = true;
+    this.runtimeLogs?.upsert?.(entry, details || this.logDetails.get(entry.id) || null);
   }
   logDetail(id) {
     const entry = this.logs.find(log => log.id === id);
-    return entry ? { ...entry, receivedMessage: null, replyMessage: null, replyStatus: 'not_applicable', ...this.logDetails.get(id) } : null;
+    if (!entry || !this.logDetails.has(id)) {
+      const persisted = this.runtimeLogs?.getDetail?.(id);
+      if (persisted || !entry) return persisted ?? null;
+    }
+    const detail = { ...entry, receivedMessage: null, replyMessage: null, replyStatus: 'not_applicable', ...this.logDetails.get(id) };
+    return JSON.parse(JSON.stringify(detail, redactLogField));
+  }
+  queryLogs(options = {}) {
+    if (this.runtimeLogs) return this.runtimeLogs.query(options);
+    const { level = 'all', source = '', group = '', q = '', limit = 100, offset = 0, includePrivate = true } = options;
+    const keyword = String(q || '').trim().toLowerCase();
+    const filtered = this.logs.filter(item => {
+      if (level && level !== 'all' && item.level !== level) return false;
+      if (source && String(item.source || '') !== source) return false;
+      if (group && String(item.group || '') !== String(group)) return false;
+      if (!includePrivate && item.source === 'model_test') return false;
+      const matchesId = keyword.length >= 8 && String(item.id || '').toLowerCase().startsWith(keyword);
+      if (keyword && !matchesId && !`${item.message || ''} ${item.group || ''} ${item.platform || ''}`.toLowerCase().includes(keyword)) return false;
+      return true;
+    }).map(item => (!includePrivate && item.messageType === 'private' ? { ...item, user: '私聊用户' } : item));
+    const safeLimit = Math.max(1, Math.min(200, Number(limit) || 100));
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    return { items: filtered.slice(safeOffset, safeOffset + safeLimit), total: filtered.length, limit: safeLimit, offset: safeOffset, persisted: false };
+  }
+  linkMetrics(days = 7) {
+    const cache = this.linkPipeline.cache.stats();
+    const sendQueue = this.linkPipeline.sendQueue.status();
+    if (this.runtimeLogs) return this.runtimeLogs.linkMetrics({ days, cache, sendQueue });
+    return {
+      days: Math.max(1, Math.min(30, Number(days) || 7)),
+      generatedAt: Date.now(),
+      summary: {
+        total: this.stats.linksParsed + this.stats.linksPartial + this.stats.linksFailed,
+        effectiveTotal: this.stats.linksParsed + this.stats.linksPartial + this.stats.linksFailed,
+        sent: this.stats.linksParsed, partial: this.stats.linksPartial, failed: this.stats.linksFailed,
+        uncertain: 0, cancelled: 0, successRate: 0,
+        cacheHits: this.stats.linkCacheHits, sharedHits: this.stats.linkShared, cacheHitRate: 0,
+        qqUploadTotal: 0, qqUploadFailed: 0, qqUploadFailureRate: 0, totalMediaBytes: 0,
+        cacheBytes: cache.bytes, cacheMaxBytes: cache.maxBytes, cacheEntries: cache.entries, sendQueue
+      },
+      platforms: [], daily: [], topFailureReasons: [], topGroups: [], byGroup: {}
+    };
   }
   status() {
     const usageTotals = this.tokenUsage?.status()?.totals;
@@ -284,7 +388,8 @@ export class Bot {
       billingCost: billing.CNY, billingCostUSD: billing.USD, billingTokens: billing.tokens } : {}),
       startedAt: this.startedAt, lastEventAt: this.lastEventAt, selfId: this.selfId,
       active: this.active, queued: this.queue.length, linksActive: this.linkPipeline.groups.size,
-      linksQueued: this.queue.filter(job => job.links).length, logs: this.logs };
+      linksQueued: this.queue.filter(job => job.links).length, sendQueue: this.linkPipeline.sendQueue.status(),
+      logsPersisted: Boolean(this.runtimeLogs), logs: this.logs };
   }
   pruneTransientCaches(now = Date.now(), tmpDir = '/tmp') {
     for (const [key, at] of this.seen) if (now - at > 600000) this.seen.delete(key);
@@ -313,6 +418,8 @@ export class Bot {
     pruneOldDirs(mediaDir, /^[a-f0-9-]{36}$/, 3600000);
     if (mediaDir) pruneOldDirs(join(mediaDir, 'music'), /^voice-/, 3600000);
     this.conversations?.checkpoint?.();
+    this.runtimeLogs?.prune?.();
+    this.runtimeLogs?.checkpoint?.();
   }
   noteWebhookAuthFailure(now = Date.now()) { this.lastWebhookAuthFailureAt = now; }
   resolveTavernContext(event, config = this.store.config) {
@@ -351,7 +458,7 @@ export class Bot {
       model: config.model,
       messageType: privateChat ? 'private' : 'group'
     });
-    this.queue.push({ event: syntheticEvent, prompt: cleanPrompt, config, liveId });
+    this.queue.push({ event: syntheticEvent, prompt: cleanPrompt, config, liveId, generation: this.accountTasks.getStore() ?? this.accountGeneration });
     this.drain();
     return { accepted: true };
   }
@@ -380,7 +487,7 @@ export class Bot {
       model: config.model,
       messageType: privateChat ? 'private' : 'group'
     });
-    this.queue.push({ event: syntheticEvent, prompt: cleanPrompt, config, liveId });
+    this.queue.push({ event: syntheticEvent, prompt: cleanPrompt, config, liveId, generation: this.accountTasks.getStore() ?? this.accountGeneration });
     this.drain();
     return { accepted: true };
   }
@@ -450,7 +557,6 @@ export class Bot {
   }
   receive(event) {
     if (this.closed) return { ignored: 'stopping' };
-    const liveConfig = this.store.config;
     const offlineSignal = detectNapcatOfflineEvent(event);
     if (offlineSignal) {
       const knownSelf = String(this.selfId || '');
@@ -459,7 +565,11 @@ export class Bot {
     }
     this.lastEventAt = Date.now();
     this.lastWebhookAuthFailureAt = 0;
-    if (/^\d{5,20}$/.test(String(event?.self_id ?? ''))) this.selfId = String(event.self_id);
+    if (validQqAccount(event?.self_id)) this.setActiveSelfId(String(event.self_id));
+    return this.withAccountTask(() => this.receiveCurrent(event, offlineSignal));
+  }
+  receiveCurrent(event, offlineSignal) {
+    const liveConfig = this.store.config;
     if (event.post_type === 'message') this.lastMessageAt = this.lastEventAt;
     if (event.post_type !== 'message') {
       if (offlineSignal) {
@@ -471,6 +581,9 @@ export class Bot {
       return { ignored: 'event_type' };
     }
     this.stats.received++;
+    if (event.message_type === 'group') {
+      try { this.groupHealth?.observeMessage?.(event); } catch {}
+    }
     if (liveConfig.enabled && validGroupEvent(event) && groupRule(liveConfig, event.group_id).allowed) {
       try { this.funService?.observeGroupMessage?.(event); } catch {}
       try { this.groupChat.observe(event, liveConfig); } catch {}
@@ -584,7 +697,7 @@ export class Bot {
       if (!fresh.length) return ignore('duplicate');
       links.splice(0, links.length, ...fresh);
       reservations = fresh.map(link => {
-        const record = { time: now, platform: link.platform, pending: true };
+        const record = { time: now, platform: link.platform, selfId: String(event.self_id || ''), pending: true };
         this.linkSeen.set(linkKey(event, link), record);
         return record;
       });
@@ -602,7 +715,7 @@ export class Bot {
     if (!links.length) this.stats.triggered++;
     if (chat && chat.mode !== 'worlds_free') this.groupChat.queued(event, chat);
     const liveId = links.length || music ? undefined : this.liveTasks.begin({ ...messageDetails(event, config), ...eventFields(event), question: messageDetails(event, config).receivedMessage, model: config.model, messageType: privateChat ? 'private' : 'group' });
-    this.queue.push({ event, prompt, config, ...(liveId ? { liveId } : {}), ...(links.length ? { links, queuedAt: now, user, reservations } : {}), ...(chat ? { chat } : {}), ...(music ? { music } : {}) });
+    this.queue.push({ event, prompt, config, generation: this.accountGeneration, ...(liveId ? { liveId } : {}), ...(links.length ? { links, queuedAt: now, user, reservations } : {}), ...(chat ? { chat } : {}), ...(music ? { music } : {}) });
     this.drain();
     return { accepted: true };
   }
@@ -617,10 +730,19 @@ export class Bot {
         : this.modelActive < 2 && !this.activeConversations.has(conversationKey(job.event)));
       if (index === -1) break;
       const [job] = this.queue.splice(index, 1);
+      const cancelTaskFields = job.liveId ? { id: job.liveId, liveTaskId: job.liveId } : {};
+      if (!this.isSelfIdCurrent(job.event?.self_id, job.generation ?? this.accountGeneration)) {
+        if (job.links) this.settleLinks(job);
+        this.stats.ignored++;
+        this.log('warn', 'QQ 登录账号已切换，取消旧账号排队任务', { ...cancelTaskFields, ...eventFields(job.event), ...emptyUsage() }, messageDetails(job.event, job.config, 'cancelled'));
+        settleChat(job.event, job.chat);
+        this.liveTasks.finish(job.liveId, 'cancelled');
+        continue;
+      }
       if (!this.store.config.enabled || (job.links && !this.store.config.linkParsingEnabled)) {
         if (job.links) this.settleLinks(job);
         this.stats.ignored++;
-        this.log('info', '机器人已暂停，取消排队任务', { ...eventFields(job.event), ...emptyUsage() }, messageDetails(job.event, job.config, 'cancelled'));
+        this.log('info', '机器人已暂停，取消排队任务', { ...cancelTaskFields, ...eventFields(job.event), ...emptyUsage() }, messageDetails(job.event, job.config, 'cancelled'));
         settleChat(job.event, job.chat);
         this.liveTasks.finish(job.liveId, 'cancelled');
         continue;
@@ -628,14 +750,14 @@ export class Bot {
       if (!messageRule(this.store.config, job.event).allowed) {
         if (job.links) this.settleLinks(job);
         this.stats.ignored++;
-        this.log('info', job.event.message_type === 'private' ? 'QQ 已移出私聊白名单，取消排队任务' : '群未获授权或已移出白名单，取消排队任务', { ...eventFields(job.event), ...emptyUsage() }, messageDetails(job.event, job.config, 'cancelled'));
+        this.log('info', job.event.message_type === 'private' ? 'QQ 已移出私聊白名单，取消排队任务' : '群未获授权或已移出白名单，取消排队任务', { ...cancelTaskFields, ...eventFields(job.event), ...emptyUsage() }, messageDetails(job.event, job.config, 'cancelled'));
         settleChat(job.event, job.chat);
         this.liveTasks.finish(job.liveId, 'cancelled');
         continue;
       }
       if (!job.links && !messageRule(this.store.config, job.event).ds) {
         this.stats.ignored++;
-        this.log('info', '该群已关闭模型回复，取消排队任务', { group: String(job.event.group_id), ...emptyUsage() }, messageDetails(job.event, job.config, 'cancelled'));
+        this.log('info', '该群已关闭模型回复，取消排队任务', { ...cancelTaskFields, group: String(job.event.group_id), ...emptyUsage() }, messageDetails(job.event, job.config, 'cancelled'));
         settleChat(job.event, job.chat);
         this.liveTasks.finish(job.liveId, 'cancelled');
         continue;
@@ -645,7 +767,7 @@ export class Bot {
         ? !this.worldsCommentary?.isSessionValid(job.event, job.chat)
         : (this.store.config.proactiveChatEnabled === false || this.store.config.groupFollowupEnabled === false || !scheduledChatGroups(this.store.config).includes(String(job.event.group_id)) || !this.groupChat.current(job.event, job.chat)))) {
         this.stats.ignored++;
-        this.log('info', worldsFree ? '世界赛解说已结束，取消排队任务' : '自主聊天开关已关闭，取消排队任务', eventFields(job.event));
+        this.log('info', worldsFree ? '世界赛解说已结束，取消排队任务' : '自主聊天开关已关闭，取消排队任务', { ...cancelTaskFields, ...eventFields(job.event) });
         settleChat(job.event, job.chat);
         this.liveTasks.finish(job.liveId, 'cancelled');
         continue;
@@ -654,7 +776,7 @@ export class Bot {
       const active = job.links ? this.linkPipeline.groups : this.activeConversations;
       const key = job.links ? linkGroup(job.event) : conversationKey(job.event);
       active.add(key);
-      (job.links ? this.runLinks(job) : this.run(job)).finally(() => {
+      this.withAccountTask(() => job.links ? this.runLinks(job) : this.run(job), job.generation).finally(() => {
         settleChat(job.event, job.chat);
         if (job.links) this.settleLinks(job);
         this.active--;
@@ -743,7 +865,7 @@ export class Bot {
     const hasRecentImages = Boolean(extraNotes?.sourceImages?.length && !images.length);
     config = modelConfig(config, config.modelPurpose ? undefined : this.completionPurpose(prompt, config, history, images, videoEvidence, chatMode, { hasRecentImages }));
     if (images.length && config.modelSupportsVision === false) throw Error('所选模型未开启图片输入能力，请在模型库中更换模型');
-    const existing = this.liveTasks.tasks.has(trace.liveTaskId), id = existing ? trace.liveTaskId : this.liveTasks.begin({ question: prompt, model: config.model, source: trace.source || 'model_test', group: trace.group });
+    const existing = this.liveTasks.tasks.has(trace.liveTaskId), id = existing ? trace.liveTaskId : this.liveTasks.begin({ id: trace.id, question: prompt, model: config.model, source: trace.source || 'model_test', group: trace.group });
     try {
       let answer;
       try { answer = await this.completeModel(prompt, config, trace, history, images, ensureAllowed, videoEvidence, imageNotes, chatMode, id, extraNotes); }
@@ -1212,7 +1334,11 @@ export class Bot {
     try { return await downloadWebImage(url, { signal: controller.signal, timeout, referer: source }); }
     finally { this.controllers.delete(controller); }
   }
-  async onebot(action, params = {}, config = this.store.config, timeout = 10) {
+  async onebot(action, params = {}, config = this.store.config, timeout = 10, options = {}) {
+    if ((isSendReceiptAction(action) || ACCOUNT_GUARDED_ACTIONS.has(action))
+      && !this.isSelfIdCurrent(options?.expectedSelfId ?? this.selfId, options?.generation)) {
+      throw Object.assign(new Error('QQ 登录账号已切换，取消旧账号发送'), { cancelled: true, accountChanged: true });
+    }
     let data;
     try {
       if (this.onebotWs?.isConnected?.()) {
@@ -1225,12 +1351,14 @@ export class Bot {
     catch (error) { throw onebotRequestError(error); }
     if (data?.status !== 'ok' || Number(data.retcode) !== 0) {
       const error = onebotResponseError(data);
-      this.onOnebotResponseError?.(action, error, config);
+      if (!options?.silentError) this.onOnebotResponseError?.(action, error, config);
       throw error;
     }
-    if (action === 'send_group_forward_msg' && !data.data?.message_id) {
-      // Uploading resources alone does not confirm delivery to a group.
-      throw onebotResponseError({ status: 'async', retcode: data.retcode });
+    if (!hasValidMessageReceipt(action, data.data)) {
+      // Missing message_id means OneBot accepted the call without confirming delivery.
+      const error = onebotResponseError({ status: 'async', retcode: data.retcode, missingReceipt: true });
+      if (!options?.silentError) this.onOnebotResponseError?.(action, error, config);
+      throw error;
     }
     this.onOnebotSuccess?.(action, data.data, config);
     return data.data;
@@ -1243,22 +1371,26 @@ export class Bot {
     }
     if (reservations.every(record => record.pending) && this.linkCooldowns.get(user) === queuedAt) this.linkCooldowns.delete(user);
   }
-  async runLinks({ event, config, links, reservations, queuedAt }) {
+  async runLinks({ event, config, links, reservations, queuedAt, generation = this.accountGeneration }) {
     for (const [index, link] of links.entries()) {
       const record = reservations[index];
       const videoAllowed = groupRule(this.store.config, event.group_id).video;
+      const audioAllowed = link.platform === 'netease' && this.store.config.linkNeteaseAudioEnabled !== false;
       const allowed = () => {
         const live = this.store.config, rule = groupRule(live, event.group_id);
-        return !this.closed && !record.cancelled && live.enabled && live.linkParsingEnabled && rule.allowed && (!videoAllowed || rule.video)
+        return !this.closed && !record.cancelled && this.isSelfIdCurrent(event.self_id, generation)
+          && live.enabled && live.linkParsingEnabled && rule.allowed && (!videoAllowed || rule.video)
+          && (!audioAllowed || live.linkNeteaseAudioEnabled !== false)
           && this.linkSeen.get(linkKey(event, link)) === record;
       };
       if (!allowed()) continue;
       const details = { ...messageDetails(event, config, 'generating'), source: 'social_link', model: '', platform: link.name,
-        replyMention: '', videoAllowed, linkStage: 'parsing' };
+        selfId: String(event.self_id), replyMention: '', videoAllowed, linkStage: 'parsing' };
       if (!details.receivedMessage.includes(link.url)) details.receivedMessage = (details.receivedMessage + '\n' + link.url).trim().slice(0, detailLimit);
       const entry = this.log('info', '正在解析' + link.name + '链接', { group: String(event.group_id), source: 'social_link', platform: link.name, ...emptyUsage() }, details);
       await this.linkPipeline.process({ event, link, config, parser: this.links, stats: this.stats, allowed, entry, details, queuedAt,
-        onebot: (action, params, timeout) => this.onebot(action, params, config, timeout) });
+        onebot: (action, params, timeout) => this.onebot(action, params, config, timeout, { expectedSelfId: event.self_id }) });
+      this.commitLog(entry, details);
       if (details.deliveryParts.some(part => part.status === 'sent' || part.status === 'uncertain')) {
         record.pending = false;
         record.time = Date.now();
@@ -1276,10 +1408,13 @@ export class Bot {
   async runMusic(event, request) {
     const privateChat = event.message_type === 'private', details = messageDetails(event, this.store.config, 'sending'), start = Date.now();
     const controller = new AbortController(); this.controllers.add(controller);
-    const ensure = () => { if (this.closed || controller.signal.aborted || !this.store.config.enabled || this.store.config.musicEnabled === false || !messageRule(this.store.config, event).ds) throw Object.assign(Error('歌曲点播已取消'), { cancelled: true }); };
+    const ensure = () => {
+      if (!this.isSelfIdCurrent(event.self_id)) throw Object.assign(Error('QQ 登录账号已切换，取消歌曲点播'), { cancelled: true, accountChanged: true });
+      if (this.closed || controller.signal.aborted || !this.store.config.enabled || this.store.config.musicEnabled === false || !messageRule(this.store.config, event).ds) throw Object.assign(Error('歌曲点播已取消'), { cancelled: true });
+    };
     const send = async message => { ensure(); return this.onebot(privateChat ? 'send_private_msg' : 'send_group_msg', {
       ...(privateChat ? { user_id: event.user_id } : { group_id: event.group_id }), message
-    }, this.store.config, 120); };
+    }, this.store.config, 120, { expectedSelfId: event.self_id }); };
       const entry = this.log('info', '歌曲点播请求', { ...eventFields(event), source: 'music', ...emptyUsage() }, details);
       let musicSending = false;
       try {
@@ -1301,32 +1436,34 @@ export class Bot {
         }
         this.stats.replied++; details.replyStatus = 'sent'; entry.level = 'success'; entry.message = '歌曲点播已发送';
       } catch (error) {
-        details.replyStatus = error.cancelled ? 'cancelled' : musicSending ? 'send_failed' : 'failed';
+        const failure = onebotFailureInfo(error);
+        const uncertain = musicSending && ['unknown_result', 'timeout'].includes(failure.kind);
+        details.replyStatus = error.cancelled ? 'cancelled' : uncertain ? 'send_uncertain' : musicSending ? 'send_failed' : 'failed';
         if (!error.cancelled) {
           this.stats.failed++; entry.level = 'error';
-          const sessionBroken = Boolean(error?.qqSessionInvalid || onebotFailureInfo(error).kind === 'auth');
-          entry.message = sessionBroken ? `歌曲发送失败：${error.message}` : '歌曲读取或发送失败';
-          if (!sessionBroken) {
+          const sessionBroken = Boolean(error?.qqSessionInvalid || failure.kind === 'auth');
+          entry.message = uncertain ? `歌曲发送结果未确认：${error.message}` : sessionBroken ? `歌曲发送失败：${error.message}` : '歌曲读取或发送失败';
+          if (!sessionBroken && !uncertain) {
             try { await send([{ type: 'text', data: { text: '歌曲暂时无法播放，请稍后重试；若未收录音源，请管理员添加本地音源。' } }]); } catch {}
           }
         }
-      } finally { entry.duration = Date.now() - start; this.controllers.delete(controller); }
+      } finally { entry.duration = Date.now() - start; this.commitLog(entry, details); this.controllers.delete(controller); }
   }
-  async run({ event, prompt, config, chat, liveId, music }) {
+  async run({ event, prompt, config, chat, liveId, music, generation = this.accountGeneration }) {
     if (music) return this.runMusic(event, music);
     config = modelConfig(config);
     const start = Date.now(), privateChat = event.message_type === 'private';
     const details = messageDetails(event, config, 'generating');
     liveId ||= this.liveTasks.begin({ ...details, ...eventFields(event), question: details.receivedMessage, messageType: privateChat ? 'private' : 'group' });
     this.liveTasks.update(liveId, { stage: 'preparing' });
-    const entry = this.log('info', privateChat ? '收到白名单私聊，正在生成回复' : chat?.mode === 'worlds_free' ? '收到世界赛免 @ 讨论，正在生成回复' : chat ? '收到免 @ 续聊，正在生成回复' : '收到群聊 @，正在生成回复', { ...eventFields(event), ...(chat ? { source: chat.mode } : {}), ...emptyUsage() }, details);
-    entry.liveTaskId = liveId;
+    const entry = this.log('info', privateChat ? '收到白名单私聊，正在生成回复' : chat?.mode === 'worlds_free' ? '收到世界赛免 @ 讨论，正在生成回复' : chat ? '收到免 @ 续聊，正在生成回复' : '收到群聊 @，正在生成回复', { id: liveId, liveTaskId: liveId, ...eventFields(event), ...(chat ? { source: chat.mode } : {}), ...emptyUsage() }, details);
     entry.usageScope = { kind: privateChat ? 'private' : 'group', groupId: event.group_id, userId: event.user_id, userName: event.sender?.card || event.sender?.nickname || '' };
     if (chat) details.replyMention = '';
     const ensureAllowed = (stage = '生成回复') => {
       let message;
       const live = messageRule(this.store.config, event);
       if (this.closed || !this.store.config.enabled) message = `机器人已暂停，取消${stage}`;
+      else if (!this.isSelfIdCurrent(event.self_id, generation)) message = `QQ 登录账号已切换，取消${stage}`;
       else if (!live.allowed) message = privateChat ? `QQ 未获授权或已移出私聊白名单，取消${stage}` : `群未获授权或已移出白名单，取消${stage}`;
       else if (!live.ds) message = `群已关闭模型回复，取消${stage}`;
       else if (chat?.mode === 'worlds_free') {
@@ -1507,7 +1644,7 @@ export class Bot {
           try {
             await this.onebot(privateChat ? 'upload_private_file' : 'upload_group_file', {
               ...(privateChat ? { user_id: event.user_id } : { group_id: event.group_id }), file: file.uploadPath, name: file.name,
-            }, config, 120);
+            }, config, 120, { expectedSelfId: event.self_id });
           } catch (error) { keepDocuments = true; entry.documentStatus = 'upload_failed'; throw new Error(`文档已生成，但${privateChat ? '私聊文件发送' : '群文件上传'}失败：${error.message}`); }
           details.documents.push({ name: file.name, format: file.format, bytes: file.bytes });
           entry.documentCount = details.documents.length;
@@ -1553,13 +1690,13 @@ export class Bot {
       const sendAction = privateChat ? 'send_private_msg' : 'send_group_msg';
       let sent;
       try {
-        sent = await this.onebot(sendAction, { ...targetPayload, message: [...mentionPrefix, ...bodySegment, ...media] }, config, media.length ? 120 : 10);
+        sent = await this.onebot(sendAction, { ...targetPayload, message: [...mentionPrefix, ...bodySegment, ...media] }, config, media.length ? 120 : 10, { expectedSelfId: event.self_id });
       } catch (sendError) {
-        if (!media.length || onebotFailureInfo(sendError).kind !== 'media_transfer') throw sendError;
+        if (sendError?.cancelled || sendError?.accountChanged || !media.length || onebotFailureInfo(sendError).kind !== 'media_transfer') throw sendError;
         sent = await this.onebot(sendAction, {
           ...targetPayload,
           message: [...mentionPrefix, { type: 'text', data: { text: `${privateChat || chat ? '' : ' '}${text}\n\n（图片发送失败，已仅保留文字回复）` } }]
-        }, config, 10);
+        }, config, 10, { expectedSelfId: event.self_id });
         media.length = 0; entry.imageSearchStatus = 'send_failed';
       }
       if (chat?.mode === 'worlds_free') {
@@ -1578,11 +1715,13 @@ export class Bot {
       if (['resolving', 'recognizing'].includes(entry.imageStatus)) entry.imageStatus = error.cancelled ? 'cancelled' : 'failed';
       if (entry.imageSearchStatus && error.cancelled) entry.imageSearchStatus = 'cancelled';
       else if (entry.imageSearchStatus === 'ready') entry.imageSearchStatus = 'send_failed';
-      details.replyStatus = error.cancelled ? 'cancelled' : details.replyStatus === 'sending' ? 'send_failed' : 'failed';
+      const sendUncertain = details.replyStatus === 'sending' && ['unknown_result', 'timeout'].includes(onebotFailureInfo(error).kind);
+      details.replyStatus = error.cancelled ? 'cancelled' : sendUncertain ? 'send_uncertain' : details.replyStatus === 'sending' ? 'send_failed' : 'failed';
       details.rootDiagnostics = buildRootDiagnostics(error, entry, details);
       Object.assign(entry, { level: error.cancelled ? 'warn' : 'error', message: error.message });
     } finally {
       entry.duration = Date.now() - start;
+      this.commitLog(entry, details);
       this.liveTasks.finish(liveId, details.replyStatus);
       if (turn) {
         try { this.conversations.finish(turn.turnId, { status: details.replyStatus, reply: details.replyMessage + documentContext,
@@ -1599,7 +1738,7 @@ export class Bot {
     const privateChat = event.message_type === 'private';
     const canSend = () => {
       const cfg = this.store.config;
-      if (this.closed || !cfg.enabled) return false;
+      if (this.closed || !cfg.enabled || !this.isSelfIdCurrent(event.self_id)) return false;
       return privateChat
         ? validPrivateEvent(event) && privateAllowed(cfg, event.user_id)
         : validGroupEvent(event) && groupRule(cfg, event.group_id).allowed;
@@ -1613,7 +1752,7 @@ export class Bot {
       await this.onebot(sendAction, {
         ...targetPayload,
         message: [{ type: 'image', data: { file } }]
-      }, this.store.config, 120);
+      }, this.store.config, 120, { expectedSelfId: event.self_id });
       this.log('info', `${privateChat ? `私聊 ${event.user_id}` : `群 ${event.group_id}`} 请求全局帮助图片`, {
         ...eventFields(event),
         ...emptyUsage(),
@@ -1621,7 +1760,8 @@ export class Bot {
       });
       return;
     } catch (error) {
-      if (error?.qqSessionInvalid || onebotFailureInfo(error).kind === 'auth') return;
+      if (error?.cancelled || error?.accountChanged || error?.qqSessionInvalid
+        || (error?.code === 'ONEBOT_FAILURE' && ['auth', 'unknown_result', 'timeout'].includes(onebotFailureInfo(error).kind))) return;
     }
     if (!canSend()) return;
     const fallbackText = globalHelpText();
@@ -1631,11 +1771,12 @@ export class Bot {
         ...(privateChat ? [] : [{ type: 'at', data: { qq: String(event.user_id) } }, { type: 'text', data: { text: `\n${fallbackText}` } }]),
         ...(privateChat ? [{ type: 'text', data: { text: fallbackText } }] : [])
       ]
-    }, this.store.config, 30).catch(() => {});
+    }, this.store.config, 30, { expectedSelfId: event.self_id }).catch(() => {});
   }
   close() {
     if (this.closed) return;
     this.closed = true; this.queue.length = 0; for (const controller of this.controllers) controller.abort();
+    this.accountTasks.disable();
     this.helpImage?.cancel?.();
     this.recentTurnImages.clear();
     this.linkPipeline.cache.close();
@@ -1662,6 +1803,8 @@ export class Bot {
     this.customCommandDispatcher?.close?.();
     this.webSummaryCommands?.close?.();
     this.cardRenderer?.close?.();
+    this.groupHealth?.close?.();
+    this.runtimeLogs?.close?.();
     this.conversations.close();
   }
 }

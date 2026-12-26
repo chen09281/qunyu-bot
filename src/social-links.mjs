@@ -23,7 +23,8 @@ export const socialPlatforms = [
   { id: 'acfun', name: 'AcFun', domains: ['acfun.cn'], video: true },
   { id: 'zhihu', name: '知乎', domains: ['zhihu.com'], video: false },
   { id: 'tieba', name: '百度贴吧', domains: ['tieba.baidu.com'], video: false },
-  { id: 'wechat', name: '微信公众号', domains: ['mp.weixin.qq.com'], video: false }
+  { id: 'wechat', name: '微信公众号', domains: ['mp.weixin.qq.com'], video: false },
+  { id: 'netease', name: '网易云音乐', domains: ['music.163.com', '163cn.tv'], video: true }
 ];
 const twitterMirrorDomains = ['fxtwitter.com', 'vxtwitter.com', 'fixupx.com', 'fixvx.com', 'twittpr.com', 'girlcockx.com', 'xcancel.com'];
 const twitterTrackingParams = /^(?:utm_|spm|share_source|share_medium|share_from|vd_source|s|t|ref_src|ref_url)$/i;
@@ -43,6 +44,21 @@ export function socialLink(value) {
   if (!platform && isTwitterMirror) {
     if (!/^\/(?:[^/]+\/status(?:es)?|i(?:\/web)?\/status)\/\d{1,25}(?:\/(?:photo|video)\/\d+)?(?:\/(?:quotes|retweets|likes|analytics|replies|history))?\/?$/i.test(url.pathname)) return null;
     platform = socialPlatforms.find(p => p.id === 'twitter');
+  }
+  if (platform?.id === 'netease') {
+    if (host === '163cn.tv' || host.endsWith('.163cn.tv')) {
+      if (!url.pathname.replaceAll('/', '')) return null;
+      url = new URL(`https://163cn.tv${url.pathname}`);
+    } else {
+      const hashRoute = url.hash.startsWith('#/') ? url.hash.slice(1) : '';
+      const candidatePath = hashRoute || `${url.pathname}${url.search}`;
+      const m = candidatePath.match(/^\/(?:m\/)?(song|playlist|album|mv|dj|program)(?:\/(\d{1,20})\/?(?:\?([^#]*))?|\?([^#]+))$/i);
+      if (!m) return null;
+      const kind = m[1].toLowerCase();
+      const targetId = m[2] || new URLSearchParams(m[3] || m[4] || '').get('id') || url.searchParams.get('id');
+      if (!/^\d{1,20}$/.test(String(targetId || ''))) return null;
+      url = new URL(`https://music.163.com/${kind}?id=${targetId}`);
+    }
   }
   if (!platform || !url.pathname.replaceAll('/', '')) return null;
   if (platform.id === 'twitter') {
@@ -193,6 +209,7 @@ const failures = {
   unsupported: '暂时无法解析该链接，可能需要登录或平台规则已变化',
   unavailable: '推文不存在、不可公开访问或返回内容与链接不一致', proxy: 'X / Twitter 代理地址无效，请填写 SOCKS5 地址',
   network: '解析平台无法连接或链接已失效', timeout: '链接解析或下载超时',
+  resolution: '可用视频的分辨率过高，解析器要求短边不超过 720 像素',
   format: '平台未提供可下载的视频格式', processing: '视频音轨合并或转码失败，请检查媒体依赖及大小限制',
   cancelled: '链接解析已取消', output: '解析器未生成有效媒体文件',
   video_disabled: '该群未开启视频解析，且链接没有可展示的图文内容'
@@ -355,33 +372,37 @@ export class LinkParser {
     const cleanup = () => { try { rmSync(dir, { recursive: true, force: true }); } catch {} };
     try {
       const cookieFile = this.cookies.snapshot(link.platform, cookieSnapshot);
+      const allowAudio = link.platform === 'netease' ? config.linkNeteaseAudioEnabled !== false : false;
       const result = await this.worker({ action: 'parse', serializeVideo: true, url: link.url, platform: link.platform, video: socialPlatforms.find(p => p.id === link.platform)?.video,
-        allowVideo, directory: dir, maxBytes: config.linkMaxVideoMB * 1024 * 1024, maxDuration: config.linkMaxDuration,
+        allowVideo, allowAudio,
+        directory: dir, maxBytes: config.linkMaxVideoMB * 1024 * 1024, maxDuration: config.linkMaxDuration,
         proxyUrl: link.platform === 'twitter' ? config.linkTwitterProxyUrl || '' : '',
         cookieFile }, { signal: controller.signal, timeout: config.linkTimeoutSeconds, cwd: dir });
-      if (!lstatSync(dir).isDirectory() || (!allowVideo && result.video)) throw new Error(failures.output);
+      if (!lstatSync(dir).isDirectory() || (!allowVideo && result.video) || (!allowAudio && result.audio)) throw new Error(failures.output);
       if (Array.isArray(result.images) && result.images.length > maxLinkImages) throw new Error(failures.output);
-      const files = [...(result.video ? [result.video] : []), ...(Array.isArray(result.images) ? result.images : [])];
+      const files = [...(result.video ? [result.video] : []), ...(result.audio ? [result.audio] : []), ...(Array.isArray(result.images) ? result.images : [])];
       let total = 0;
       const outputs = new Map();
       const media = files.map(name => {
-        if (typeof name !== 'string' || !/^(?:video\.mp4|image-\d+\.(?:jpg|png|webp))$/.test(name)) throw new Error(failures.output);
+        if (typeof name !== 'string' || !/^(?:video\.mp4|audio\.m4a|image-\d+\.(?:jpg|png|webp))$/.test(name)) throw new Error(failures.output);
         const path = join(dir, name), info = lstatSync(path);
         if (!info.isFile() || info.isSymbolicLink() || !info.size) throw new Error(failures.output);
         outputs.set(name, info);
         total += info.size;
         if (total > config.linkMaxVideoMB * 1024 * 1024) throw new Error(failures.size);
-        return { type: name.startsWith('video') ? 'video' : 'image', ...(options.includeLocalFiles ? { localFile: pathToFileURL(path).href } : {}), file: pathToFileURL(this.napcatMediaDir ? join(this.napcatMediaDir, id, name) : path).href, bytes: info.size };
+        const type = name.startsWith('video') ? 'video' : name.startsWith('audio') ? 'record' : 'image';
+        return { type, ...(options.includeLocalFiles ? { localFile: pathToFileURL(path).href } : {}), file: pathToFileURL(this.napcatMediaDir ? join(this.napcatMediaDir, id, name) : path).href, bytes: info.size };
       });
       const title = String(result.title || '').slice(0, 200), description = String(result.description || '').slice(0, 1000), author = String(result.author || '').slice(0, 100);
       if (!title && !description && !media.length) throw new Error(allowVideo ? failures.unsupported : failures.video_disabled);
       // 卡片由本地渲染，只接受固定文件名，避免把任意路径交给 NapCat。
       let card = null;
-      if (result.card === 'card.png') {
-        const path = join(dir, 'card.png'), info = lstatSync(path);
+      if (result.card === 'card.jpg' || result.card === 'card.png') {
+        const cardName = result.card;
+        const path = join(dir, cardName), info = lstatSync(path);
         if (info.isFile() && !info.isSymbolicLink() && info.size > 0 && info.size <= 10 * 1024 * 1024) {
-          outputs.set('card.png', info);
-          card = { file: pathToFileURL(this.napcatMediaDir ? join(this.napcatMediaDir, id, 'card.png') : path).href, bytes: info.size };
+          outputs.set(cardName, info);
+          card = { file: pathToFileURL(this.napcatMediaDir ? join(this.napcatMediaDir, id, cardName) : path).href, bytes: info.size };
         }
       }
       const imageSizes = Array.isArray(result.imageSizes) ? result.imageSizes.slice(0, maxLinkImages) : [];

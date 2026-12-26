@@ -118,9 +118,12 @@ async function launchChrome(profileDir) {
   });
   return {
     cdp,
-    close: () => {
+    close: async () => {
       try { ws.close(); } catch {}
-      try { child.kill('SIGKILL'); } catch {}
+      // Chromium can still write to the profile until the process actually exits.
+      if (child.exitCode == null && child.signalCode == null && child.kill('SIGKILL')) {
+        await new Promise(resolve => child.once('exit', resolve));
+      }
     }
   };
 }
@@ -390,10 +393,10 @@ test('真实 Headless 浏览器端到端冒烟：建号、路由切换、聊天�
     assert.deepEqual(cspViolations, []);
     assert.deepEqual(cdp.errors, []);
   } finally {
-    browser.close();
+    await browser.close();
     await new Promise(resolve => { app.server.close(resolve); app.server.closeAllConnections(); });
     rmSync(dataDir, { recursive: true, force: true });
-    rmSync(profileDir, { recursive: true, force: true });
+    rmSync(profileDir, { recursive: true, force: true, maxRetries: 3 });
   }
 });
 
@@ -411,7 +414,7 @@ test('健康监看从上传接口显示最新手表记录，支持高频采样�
   t.after(async () => {
     app.bot.close();
     await new Promise(resolve => { app.server.close(resolve); app.server.closeAllConnections(); });
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   });
   const base = 'http://127.0.0.1:' + app.server.address().port;
   const owner = app.healthPlannerStore.ensureUser('41001', { userName: '手表测试用户' });
@@ -508,6 +511,6 @@ test('健康监看从上传接口显示最新手表记录，支持高频采样�
     assert.doesNotMatch(await cdp.evalJs(content), /845|957/);
     assert.deepEqual(await cdp.evalJs('window.__cspViolations'), []);
   } finally {
-    browser.close();
+    await browser.close();
   }
 });

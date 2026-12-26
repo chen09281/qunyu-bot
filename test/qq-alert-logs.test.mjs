@@ -33,9 +33,9 @@ test('handles missing and malformed data without leaking it', () => {
 });
 
 test('never forwards raw messages or arbitrary fields into mail', () => {
-  const secret = 'Cookie=secret123 token=abc123 https://private.example/qr/123456789 群791091086';
+  const secret = 'Cookie=secret123 token=abc123 https://private.example/qr/123456789 群100001';
   const result = buildOfflineLogExcerpt([
-    entry(-1000, `收到 NapCat 实时离线事件：${secret}`, { source: 'napcat_offline', group: '791091086' }),
+    entry(-1000, `收到 NapCat 实时离线事件：${secret}`, { source: 'napcat_offline', group: '100001' }),
     entry(-2000, `检测到 QQ 登录凭据失效（${secret}）`),
     entry(-3000, `OneBot 反向 WebSocket 连接已断开（${secret}）`),
     entry(-4000, secret, { level: 'error', rawResponse: secret }),
@@ -43,7 +43,7 @@ test('never forwards raw messages or arbitrary fields into mail', () => {
   ], end);
   assert.equal(result.lines.length, 4);
   const mailText = JSON.stringify(result);
-  for (const value of ['secret123', 'abc123', 'private.example', '123456789', '791091086', 'Cookie=', 'token=']) {
+  for (const value of ['secret123', 'abc123', 'private.example', '123456789', '100001', 'Cookie=', 'token=']) {
     assert.equal(mailText.includes(value), false, value);
   }
   assert.match(mailText, /未分类错误，详情已省略/);

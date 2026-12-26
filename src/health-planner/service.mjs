@@ -760,13 +760,13 @@ export class HealthPlannerService {
     }
   }
 
-  start() {
+  start(withAccountTask = task => task()) {
     if (this.timer || this.closed) return;
     const step = async () => {
       if (this.closed) return;
       this.timer = setTimeout(step, 60000);
       this.timer.unref();
-      try { await this.tick(); } catch { this.log('warn', '定时健康推送检查未完成'); }
+      try { await withAccountTask(() => this.tick()); } catch { this.log('warn', '定时健康推送检查未完成'); }
     };
     this.timer = setTimeout(step, 1500);
     this.timer.unref();

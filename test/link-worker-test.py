@@ -500,10 +500,11 @@ class NetworkAndMetadataTests(unittest.TestCase):
 
     def test_douyin_direct_formats_use_guarded_download_not_ytdlp_processing(self):
         calls = []
-        info = {'title': '视频作品', 'description': '正文', 'uploader': '作者', 'duration': 8,
-                'webpage_url': 'https://www.douyin.com/video/7697185651174696610', 'formats': [{
-                    'format_id': 'douyin-1', 'url': 'https://media.example/video.mp4', 'ext': 'mp4',
-                    'vcodec': 'h264', 'acodec': 'aac', 'filesize': 1000}], 'thumbnails': []}
+        # 分享页只给出 4K 原片尺寸，唯一播放地址是没有 data_size 的 720p 视频。
+        play_url = 'https://aweme.snssdk.com/aweme/v1/playwm/?video_id=example&ratio=720p'
+        info = worker.douyin_item_info({'desc': '视频作品', 'video': {
+            'width': 3840, 'height': 2160, 'duration': 8000, 'play_addr': {'url_list': [play_url]}
+        }}, '7697185651174696610')
         class RejectYoutubeDL:
             def __init__(self, _options): pass
             def __enter__(self): return self
@@ -524,7 +525,80 @@ class NetworkAndMetadataTests(unittest.TestCase):
             result = worker.parse({'url': 'https://www.douyin.com/video/7697185651174696610', 'platform': 'douyin', 'video': True,
                                    'directory': temp, 'maxBytes': 10 * 1024 * 1024, 'maxDuration': 30})
         self.assertEqual(result['video'], 'video.mp4')
-        self.assertEqual(calls, [('https://media.example/video.mp4', 'https://www.douyin.com/')])
+        self.assertEqual(calls, [('https://aweme.snssdk.com/aweme/v1/play/?video_id=example&ratio=720p', 'https://www.douyin.com/')])
+        self.assertEqual(info['formats'][0]['backup_urls'], [play_url])
+
+    def test_douyin_playwm_rewrites_to_no_watermark_with_fallback_and_ignores_other_hosts(self):
+        wm_url = 'https://aweme.snssdk.com/aweme/v1/playwm/?line=0&logo_name=aweme_diversion_search&ratio=720p&video_id=vid123'
+        expected_clean = 'https://aweme.snssdk.com/aweme/v1/play/?line=0&ratio=720p&video_id=vid123'
+        info = worker.douyin_item_info({'desc': '测试无水印', 'video': {
+            'width': 1920, 'height': 1080, 'duration': 15000, 'play_addr': {'url_list': [wm_url]}
+        }}, '7697185651174696610')
+        fmt = info['formats'][0]
+        self.assertEqual(fmt['url'], expected_clean)
+        self.assertNotIn('logo_name', fmt['url'])
+        self.assertNotIn('/playwm/', fmt['url'])
+        self.assertEqual(fmt['backup_urls'], [wm_url])
+
+        # 当无水印地址下载失败时，自动降级回原始 playwm 地址。
+        attempts = []
+        def download(url, target, _limit, referer=None):
+            attempts.append(url)
+            if url == expected_clean:
+                raise TimeoutError('clean play timeout')
+            target.write_bytes(b'fallback-video')
+        probe = types.SimpleNamespace(stdout=json.dumps({'format': {'duration': 15}, 'streams': [
+            {'codec_type': 'video', 'codec_name': 'h264'}, {'codec_type': 'audio', 'codec_name': 'aac'}]}).encode())
+        def run(args, **_kwargs):
+            if args[0] == 'ffprobe':
+                return probe
+            Path(args[-1]).write_bytes(b'final-mp4')
+            return types.SimpleNamespace()
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(worker.shutil, 'which', return_value='/mock/bin'), \
+                patch.object(worker, 'install_network_guard'), patch('resource.setrlimit'), \
+                patch.object(worker, 'douyin_info', return_value=info), \
+                patch.object(worker, 'analysis_download', side_effect=download), \
+                patch.object(worker.subprocess, 'run', side_effect=run):
+            res = worker.parse({'url': 'https://www.douyin.com/video/7697185651174696610', 'platform': 'douyin', 'video': True,
+                                'directory': temp, 'maxBytes': 10 * 1024 * 1024, 'maxDuration': 30})
+        self.assertEqual(res['video'], 'video.mp4')
+        self.assertEqual(attempts, [expected_clean, wm_url])
+
+        # 非抖音域名或本身无 /playwm/ 的直链不应被改写。
+        other_host = 'https://media.example/aweme/v1/playwm/?video_id=1'
+        direct_vod = 'https://v11-cold1.douyinvod.com/abc/video/tos/cn/tos-cn-ve-15/item/?a=1128'
+        self.assertIsNone(worker._douyin_no_watermark_url(other_host))
+        self.assertIsNone(worker._douyin_no_watermark_url(direct_vod))
+        unchanged = worker.douyin_item_info({'video': {'width': 1280, 'height': 720, 'play_addr': {'url_list': [other_host, direct_vod]}}}, '7697185651174696610')
+        self.assertEqual(unchanged['formats'][0]['url'], other_host)
+        self.assertEqual(unchanged['formats'][0]['backup_urls'], [direct_vod])
+
+    def test_douyin_play_ratio_respects_portrait_orientation_and_size_budget(self):
+        address = {'url_list': ['https://media.example/play?ratio=540p'], 'data_size': 9 * 1024**2}
+        video = {'width': 2160, 'height': 3840, 'play_addr': address}
+        info = worker.douyin_item_info({'video': video}, '7697185651174696610')
+        fmt = info['formats'][0]
+        self.assertEqual((fmt['width'], fmt['height']), (540, 960))
+        self.assertEqual(worker.select_video_format(info, 10 * 1024**2), 'douyin-1')
+        with self.assertRaises(worker.ParseError) as error:
+            worker.select_video_format(info, 8 * 1024**2)
+        self.assertEqual(error.exception.code, 'size')
+
+    def test_douyin_rejected_resolution_and_missing_tracks_are_not_size_errors(self):
+        for address in [
+            {'width': 1920, 'height': 1080, 'url_list': ['https://media.example/play?ratio=720p']},
+            {'url_list': ['https://media.example/play?ratio=1080p']},
+            {'url_list': ['https://media.example/play?ratio=720p-invalid']},
+        ]:
+            with self.subTest(address=address):
+                info = worker.douyin_item_info({'video': {'width': 3840, 'height': 2160, 'play_addr': address}}, '7697185651174696610')
+                with self.assertRaises(worker.ParseError) as error:
+                    worker.select_video_format(info, 400 * 1024**2)
+                self.assertEqual(error.exception.code, 'resolution')
+        with self.assertRaises(worker.ParseError) as error:
+            worker.select_video_format({'formats': [{'format_id': 'video', 'acodec': 'none'}]}, 400 * 1024**2)
+        self.assertEqual(error.exception.code, 'format')
 
     def test_douyin_empty_api_uses_nested_share_page_json_without_executing_scripts(self):
         target = '7697185651174696610'
@@ -802,6 +876,10 @@ class ImageQualityTests(unittest.TestCase):
         self.assertRegex(seconds, r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$')
         self.assertRegex(worker.published_text(None), r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$')
 
+    def assert_pixel_near(self, actual, expected, tolerance=10, msg=None):
+        for a, e in zip(actual[:3], expected[:3]):
+            self.assertLessEqual(abs(a - e), tolerance, msg or f'{actual} != {expected}')
+
     def test_compose_card_returns_none_without_images_or_pillow(self):
         with tempfile.TemporaryDirectory() as temp:
             self.assertIsNone(worker.compose_card(Path(temp), 'weibo', 'photo', '标题', '描述', '作者', '', []))
@@ -818,8 +896,8 @@ class ImageQualityTests(unittest.TestCase):
             with patch.object(worker, 'parse', side_effect=AssertionError('must not extract')), \
                     patch.object(worker, 'install_network_guard', side_effect=AssertionError('must not network')), \
                     patch.object(sys, 'stdin', io.StringIO(json.dumps(data))):
-                self.assertEqual(worker.main(), {'card': 'card.png'})
-            with Image.open(directory / 'card.png') as card:
+                self.assertEqual(worker.main(), {'card': 'card.jpg'})
+            with Image.open(directory / 'card.jpg') as card:
                 self.assertEqual(card.width, 1080)
                 self.assertGreater(card.height, 700)
             data['images'] = []
@@ -844,21 +922,21 @@ class ImageQualityTests(unittest.TestCase):
             with patch.object(worker, 'parse', side_effect=AssertionError('must not extract')), \
                     patch.object(worker, 'read_public', side_effect=AssertionError('must not network')):
                 with patch.object(sys, 'stdin', io.StringIO(json.dumps(data))):
-                    self.assertEqual(worker.main(), {'card': 'card.png'})
-                with Image.open(directory / 'card.png') as card:
-                    self.assertEqual(card.getpixel((540, 315)), color)
+                    self.assertEqual(worker.main(), {'card': 'card.jpg'})
+                with Image.open(directory / 'card.jpg') as card:
+                    self.assert_pixel_near(card.getpixel((540, 315)), color)
                 data['kind'] = 'video'
                 with patch.object(sys, 'stdin', io.StringIO(json.dumps(data))):
                     worker.main()
-                with Image.open(directory / 'card.png') as card:
+                with Image.open(directory / 'card.jpg') as card:
                     # Video type is now a corner badge, without a central play overlay.
-                    self.assertEqual(card.getpixel((540, 315)), color)
+                    self.assert_pixel_near(card.getpixel((540, 315)), color)
                 data.update(kind='photo', images=[f'image-{i}.png' for i in range(4)])
                 with patch.object(sys, 'stdin', io.StringIO(json.dumps(data))):
                     worker.main()
-                with Image.open(directory / 'card.png') as card:
+                with Image.open(directory / 'card.jpg') as card:
                     # Subscription cards always use the first cover, never a grid.
-                    self.assertEqual(card.getpixel((540, 315)), color)
+                    self.assert_pixel_near(card.getpixel((540, 315)), color)
                     self.assertLess(card.height, 1000)
                 data.update(kind='text', images=[], description='很长的文字动态' * 100)
                 for platform in ('bilibili', 'douyin', 'github', 'game', 'rss'):
@@ -882,20 +960,20 @@ class ImageQualityTests(unittest.TestCase):
                 Image.new('RGB', (400, 600), color).save(directory / f'{index}.png')
             for count in (1, 2, 3, 4, 5, 6, 7, 8, 9, 12):
                 result = worker.compose_card(directory, 'weibo', 'photo', '标题', '描述', '作者', '', [f'{i}.png' for i in range(count)])
-                self.assertEqual(result, 'card.png')
+                self.assertEqual(result, 'card.jpg')
                 with Image.open(directory / result) as card:
                     self.assertEqual(card.width, 1080)
                     displayed = min(count, 9)
                     if displayed not in (4, 6, 9):
-                        self.assertEqual(card.getpixel((540, 400)), colors[0])
-                        self.assertEqual(card.getpixel((540, 1400)), colors[0])
+                        self.assert_pixel_near(card.getpixel((540, 400)), colors[0])
+                        self.assert_pixel_near(card.getpixel((540, 1400)), colors[0])
                         continue
                     columns = 2 if displayed == 4 else 3
                     cell = (1028 - 16 * (columns - 1)) // columns
                     for index in range(min(count, 9)):
                         center = (26 + (index % columns) * (cell + 16) + cell // 2,
                                   26 + (index // columns) * (cell + 16) + cell // 2)
-                        self.assertEqual(card.getpixel(center), colors[index], (count, index))
+                        self.assert_pixel_near(card.getpixel(center), colors[index], msg=(count, index))
                     self.assertLessEqual(card.height, 1500)
 
     def test_xhs_cdn_domains_signatures_styles_and_cover_are_variants_of_three_originals(self):
@@ -952,11 +1030,11 @@ class ImageQualityTests(unittest.TestCase):
             original.save(directory / 'portrait.png')
             for kind in ('photo', 'video'):
                 worker.compose_card(directory, 'xiaohongshu', kind, '标题', '文案', '作者', '', ['portrait.png'] * 3)
-                with Image.open(directory / 'card.png') as card:
-                    self.assertEqual(card.getpixel((540, 50)), (255, 0, 0))
-                    self.assertEqual(card.getpixel((540, 1400)), (0, 0, 255))
-                    self.assertEqual(card.getpixel((135, 700)), (0, 128, 0))
-                    self.assertEqual(card.getpixel((945, 700)), (255, 255, 0))
+                with Image.open(directory / 'card.jpg') as card:
+                    self.assert_pixel_near(card.getpixel((540, 50)), (255, 0, 0))
+                    self.assert_pixel_near(card.getpixel((540, 1400)), (0, 0, 255))
+                    self.assert_pixel_near(card.getpixel((135, 700)), (0, 128, 0))
+                    self.assert_pixel_near(card.getpixel((945, 700)), (255, 255, 0))
 
     def test_platform_icons_are_bundled_for_every_supported_platform(self):
         for platform in worker.platform_labels:
@@ -982,6 +1060,183 @@ class ImageQualityTests(unittest.TestCase):
         with patch.object(worker, 'weibo_opener', return_value=object()), patch.object(worker, 'weibo_json', return_value={'ok': -100}):
             self.assertIsNone(worker.weibo_post('https://m.weibo.cn/detail/5120561132606436'))
         self.assertIsNone(worker.weibo_post('https://example.com/detail/5120561132606436'))
+
+    def test_weibo_photo_post_skips_ytdlp_and_detects_video_posts(self):
+        photo_payload = {'ok': 1, 'data': {
+            'text': '纯图文测试', 'user': {'screen_name': '图文博主', 'avatar_hd': 'https://tvax1.sinaimg.cn/av.jpg'},
+            'pics': [{'type': 'livephoto', 'large': {'url': 'https://wx1.sinaimg.cn/large/pic1.jpg'}}]
+        }}
+        video_payload = {'ok': 1, 'data': {
+            'text': '视频微博', 'user': {'screen_name': '视频博主'},
+            'page_info': {'type': 'video', 'media_info': {'mp4_720p_mp4': 'https://f.video.weibocdn.com/demo.mp4'}}
+        }}
+        with patch.object(worker, 'weibo_opener', return_value=object()), patch.object(worker, 'weibo_json', return_value=photo_payload):
+            p = worker.weibo_post('https://weibo.com/0/4224132150961381')
+        self.assertFalse(p['has_video'])
+        with patch.object(worker, 'weibo_opener', return_value=object()), patch.object(worker, 'weibo_json', return_value=video_payload):
+            v = worker.weibo_post('https://weibo.com/0/4224132150961381')
+        self.assertTrue(v['has_video'])
+
+        # 纯图文微博即使 video=True 也不调用 yt-dlp，直接走 weibo_direct
+        ytdlp_called = []
+        class ForbiddenYoutubeDL:
+            def __init__(self, _options): ytdlp_called.append(True)
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def extract_info(self, *_args, **_kwargs): raise AssertionError('纯图文微博不应调用 yt-dlp')
+        img_bytes = self.jpeg(800, 1000)
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.dict(sys.modules, {'yt_dlp': types.SimpleNamespace(YoutubeDL=ForbiddenYoutubeDL)}), \
+                patch.object(worker.shutil, 'which', return_value='/mock/bin'), \
+                patch('resource.setrlimit'), \
+                patch.object(worker, 'install_network_guard'), \
+                patch.object(worker, 'weibo_post', return_value=p), \
+                patch.object(worker, 'read_public', return_value=(img_bytes, 'image/jpeg', 'https://wx1.sinaimg.cn/large/pic1.jpg')), \
+                patch.object(worker, 'compose_card', return_value=None):
+            result = worker.parse({'url': 'https://weibo.com/0/4224132150961381', 'platform': 'weibo', 'video': True,
+                                   'directory': temp, 'maxBytes': 10 * 1024 * 1024, 'maxDuration': 60})
+        self.assertEqual(ytdlp_called, [])
+        self.assertEqual(result['timings']['mode'], 'weibo_direct')
+        self.assertEqual(len(result['images']), 1)
+
+    def test_avatar_short_term_disk_cache_reuses_downloaded_file(self):
+        avatar_bytes = self.jpeg(180, 180)
+        url = 'https://tvax1.sinaimg.cn/cached_avatar.jpg'
+        with tempfile.TemporaryDirectory() as root:
+            cache_dir = Path(root) / 'cache'
+            dir1 = Path(root) / 'job1'
+            dir2 = Path(root) / 'job2'
+            dir1.mkdir(); dir2.mkdir()
+            with patch.object(worker, 'read_public', return_value=(avatar_bytes, 'image/jpeg', url)) as reader:
+                first = worker.download_avatar_cached([url], dir1, 'avatar.jpg', cache_dir=cache_dir, ttl=3600)
+                second = worker.download_avatar_cached([url], dir2, 'avatar.jpg', cache_dir=cache_dir, ttl=3600)
+                self.assertEqual(first, 'avatar.jpg')
+                self.assertEqual(second, 'avatar.jpg')
+                self.assertEqual(reader.call_count, 1)
+                self.assertEqual((dir2 / 'avatar.jpg').read_bytes(), avatar_bytes)
+                # 过期后重新下载
+                for f in cache_dir.glob('*.img'):
+                    old = worker.time.time() - 7200
+                    worker.os.utime(f, (old, old))
+                dir3 = Path(root) / 'job3'
+                dir3.mkdir()
+                third = worker.download_avatar_cached([url], dir3, 'avatar.jpg', cache_dir=cache_dir, ttl=3600)
+                self.assertEqual(third, 'avatar.jpg')
+                self.assertEqual(reader.call_count, 2)
+
+    def test_netease_short_link_song_audio_and_vip_fallback(self):
+        with patch.object(worker, 'read_public', return_value=(b'', 'text/html', 'https://y.music.163.com/m/song?id=186016')):
+            kind, item_id, canonical = worker.netease_url('https://163cn.tv/abcDEF')
+            self.assertEqual((kind, item_id, canonical), ('song', '186016', 'https://music.163.com/song?id=186016'))
+            kind2, item_id2, canonical2 = worker.netease_url('https://www.163cn.tv/abcDEF')
+            self.assertEqual((kind2, item_id2, canonical2), ('song', '186016', 'https://music.163.com/song?id=186016'))
+        with patch.object(worker, 'read_public', return_value=(b'', 'text/html', 'https://evil.example/song?id=1')):
+            with self.assertRaises(worker.ParseError):
+                worker.netease_url('https://163cn.tv/evil')
+
+        song_detail = {
+            'songs': [{
+                'name': '晴天',
+                'duration': 269000,
+                'artists': [{'name': '周杰伦', 'picUrl': 'https://p1.music.126.net/av.jpg'}],
+                'album': {'name': '叶惠美', 'picUrl': 'https://p1.music.126.net/cover.jpg'}
+            }]
+        }
+        # 1) 公开音频可下载时转码为 audio.m4a，且 ffmpeg 强制携带 protocol_whitelist
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            ffmpeg_cmds = []
+            def fake_run(cmd, **_kwargs):
+                ffmpeg_cmds.append(cmd)
+                Path(cmd[-1]).write_bytes(b'fake-m4a-data')
+                return types.SimpleNamespace(returncode=0)
+            with patch.object(worker, '_netease_json', return_value=song_detail) as jmock, \
+                    patch.object(worker, 'read_public', return_value=(b'ID3' + b'0' * 5000, 'audio/mpeg', 'http://m801.music.126.net/ok.mp3')), \
+                    patch.object(worker.subprocess, 'run', side_effect=fake_run):
+                res = worker.netease_post('https://music.163.com/#/song?id=186016', directory, allow_audio=True)
+            self.assertIn('ids=%5B186016%5D', jmock.call_args[0][0])
+            self.assertEqual(res['title'], '晴天')
+            self.assertEqual(res['author'], '周杰伦')
+            self.assertIn('叶惠美', res['description'])
+            self.assertEqual(res['audio'], 'audio.m4a')
+            self.assertTrue((directory / 'audio.m4a').is_file())
+            self.assertIn('-protocol_whitelist', ffmpeg_cmds[0])
+
+        # 2) VIP 歌曲外链跳转到 /404 或返回 HTML 时优雅降级并标 VIP
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            with patch.object(worker, '_netease_json', return_value=song_detail), \
+                    patch.object(worker, 'read_public', return_value=(b'<!doctype html><html>404</html>', 'text/html', 'https://music.163.com/404')):
+                res = worker.netease_post('https://music.163.com/song?id=186016', directory, allow_audio=True)
+            self.assertIsNone(res['audio'])
+            self.assertEqual(res['audio_reason'], 'vip_limited')
+            self.assertIn('VIP', res['description'])
+
+        # 3) 网络异常不得误标为 VIP 受限
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            with patch.object(worker, '_netease_json', return_value=song_detail), \
+                    patch.object(worker, 'read_public', side_effect=OSError('timeout')):
+                res = worker.netease_post('https://music.163.com/song?id=186016', directory, allow_audio=True)
+            self.assertIsNone(res['audio'])
+            self.assertEqual(res['audio_reason'], 'network_error')
+            self.assertNotIn('VIP', res['description'])
+
+    def test_netease_playlist_album_dj_and_empty_cover_card(self):
+        pl_json = {
+            'playlist': {
+                'name': '深夜循环歌单',
+                'trackCount': 42,
+                'coverImgUrl': 'https://p1.music.126.net/pl.jpg',
+                'creator': {'nickname': '歌单作者', 'avatarUrl': 'https://p1.music.126.net/u.jpg'},
+                'tracks': [{'name': '歌曲A'}, {'name': '歌曲B'}]
+            }
+        }
+        with tempfile.TemporaryDirectory() as temp, patch.object(worker, '_netease_json', return_value=pl_json):
+            res = worker.netease_post('https://music.163.com/playlist?id=998877', Path(temp))
+        self.assertEqual(res['kind'], 'playlist')
+        self.assertEqual(res['title'], '深夜循环歌单')
+        self.assertIn('42 首', res['description'])
+        self.assertIn('歌曲A', res['description'])
+
+        # 专辑走 /api/v1/album/<id> 并读取顶层 songs
+        alb_json = {
+            'code': 200,
+            'album': {'name': '叶惠美', 'size': 11, 'picUrl': 'https://p1.music.126.net/alb.jpg', 'artist': {'name': '周杰伦'}},
+            'songs': [{'name': '以父之名'}, {'name': '晴天'}]
+        }
+        with tempfile.TemporaryDirectory() as temp, patch.object(worker, '_netease_json', return_value=alb_json) as jmock:
+            alb = worker.netease_post('https://music.163.com/album?id=18886', Path(temp))
+        self.assertIn('/api/v1/album/18886', jmock.call_args[0][0])
+        self.assertEqual(alb['title'], '叶惠美')
+        self.assertIn('以父之名', alb['description'])
+
+        # 电台节目走 /api/dj/program/detail
+        dj_json = {
+            'code': 200,
+            'program': {'name': '晚安电台', 'duration': 600000, 'dj': {'nickname': '主播A'}, 'radio': {'name': '深夜频道'}}
+        }
+        with tempfile.TemporaryDirectory() as temp, patch.object(worker, '_netease_json', return_value=dj_json) as jmock:
+            dj = worker.netease_post('https://music.163.com/program?id=2524938605', Path(temp))
+        self.assertIn('/api/dj/program/detail?id=2524938605', jmock.call_args[0][0])
+        self.assertEqual(dj['title'], '晚安电台')
+        self.assertIn('深夜频道', dj['description'])
+
+        # 无封面图时 parse() 传 allow_empty=True 生成纯文字音乐卡片
+        card_kwargs = []
+        def fake_card(*args, **kwargs):
+            card_kwargs.append(kwargs)
+            return 'card.png'
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(worker.shutil, 'which', return_value='/mock/bin'), \
+                patch('resource.setrlimit'), \
+                patch.object(worker, 'install_network_guard'), \
+                patch.object(worker, '_netease_json', return_value=dj_json), \
+                patch.object(worker, 'compose_card', side_effect=fake_card):
+            parsed = worker.parse({'url': 'https://music.163.com/program?id=2524938605', 'platform': 'netease', 'video': True,
+                                   'allowAudio': False, 'directory': temp, 'maxBytes': 10 * 1024 * 1024, 'maxDuration': 60})
+        self.assertEqual(parsed['card'], 'card.png')
+        self.assertTrue(card_kwargs[0].get('allow_empty'))
 
 
 @unittest.skipUnless(importlib.util.find_spec('yt_dlp') and shutil.which('ffmpeg'), 'requires Docker parser runtime')

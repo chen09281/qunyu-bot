@@ -24,7 +24,8 @@ test('识别常见社交平台、短链和 QQ 卡片，拒绝伪装域名、任�
   const urls = ['https://b23.tv/abcd', 'https://v.douyin.com/abcd/', 'https://v.kuaishou.com/xyz', 'https://xhslink.com/a/abc',
     'https://m.weibo.cn/detail/123', 'https://youtu.be/abc', 'https://vm.tiktok.com/abc', 'https://x.com/name/status/123',
     'https://instagram.com/reel/abc', 'https://fb.watch/abc/', 'https://reddit.com/r/test/comments/abc/', 'https://acfun.cn/v/ac123',
-    'https://zhihu.com/question/123', 'https://tieba.baidu.com/p/123', 'https://mp.weixin.qq.com/s/abc'];
+    'https://zhihu.com/question/123', 'https://tieba.baidu.com/p/123', 'https://mp.weixin.qq.com/s/abc',
+    'https://music.163.com/song?id=186016'];
   assert.equal(new Set(urls.map(url => socialLink(url)?.platform)).size, socialPlatforms.length);
   for (const url of ['https://bilibili.com.evil.test/video/BV1', 'https://evilbilibili.com/video/BV1', 'https://bilibili.com:123/a',
     'http://localhost/video', 'file:///etc/passwd', 'https://user:pass@bilibili.com/video/a', 'https://bilibili.com/']) assert.equal(socialLink(url), null, url);
@@ -410,6 +411,15 @@ test('解析器只交付实际本地文件，跨容器路径映射正确，清�
   // 卡片与图片尺寸随结果透传，卡片只接受固定文件名。
   parser.worker = async input => {
     writeFileSync(join(input.directory, 'image-0.jpg'), 'test-image');
+    writeFileSync(join(input.directory, 'card.jpg'), 'test-card-jpg');
+    return { title: '标题', images: ['image-0.jpg'], imageSizes: [[1080, 1440]], card: 'card.jpg' };
+  };
+  const withJpgCard = await parser.parse(socialLink('https://b23.tv/abcd'), store().config);
+  assert.match(withJpgCard.card.file, /^file:\/\/\/app\/qqbot-media\/[a-f0-9-]+\/card\.jpg$/);
+  assert.deepEqual(withJpgCard.imageSizes, [[1080, 1440]]);
+  withJpgCard.cleanup();
+  parser.worker = async input => {
+    writeFileSync(join(input.directory, 'image-0.jpg'), 'test-image');
     writeFileSync(join(input.directory, 'card.png'), 'test-card');
     return { title: '标题', images: ['image-0.jpg'], imageSizes: [[1080, 1440]], card: 'card.png' };
   };
@@ -512,6 +522,18 @@ test('X 代理可配置并仅传给 X 任务，拒绝远程 DNS、认证信息�
   assert.equal(seen[0].proxyUrl, config.linkTwitterProxyUrl); assert.equal(seen[1].proxyUrl, '');
 });
 
+test('解析器分别报告分辨率不支持、文件超限和格式不可用', async t => {
+  const dir = fixture(t), runner = join(dir, 'mock-worker');
+  writeFileSync(runner, `#!${process.execPath}
+    let input = '';
+    process.stdin.on('data', chunk => { input += chunk; });
+    process.stdin.on('end', () => { console.log(input); process.exitCode = 1; });
+  `, { mode: 0o755 });
+  for (const [error, message] of [['resolution', /分辨率.*720/], ['size', /大小限制/], ['format', /视频格式/]]) {
+    await assert.rejects(runLinkWorker({ error }, { python: runner, cwd: dir }), message);
+  }
+});
+
 test('子进程使用 JSON 输入，错误输出不会泄露 Cookie，超时可取消，不执行 shell', async t => {
   const dir = fixture(t), runner = join(dir, 'mock-worker');
   writeFileSync(runner, `#!${process.execPath}\nprocess.stdin.resume(); process.stdin.on('end',()=>{console.error('PRIVATE_COOKIE');console.log(JSON.stringify({error:'login'}));process.exitCode=1;});`, { mode: 0o755 });
@@ -576,4 +598,88 @@ test('X 链接被关闭或无代理网络失败时运行日志可见清晰原因
   await wait(() => bot.active === 0);
   assert.equal(bot.logs[0].level, 'error');
   assert.match(bot.logs[0].message, /SOCKS5 代理/);
+});
+
+test('识别网易云分享链接、Hash 路由、163cn.tv 短链与 QQ 音乐卡片，并支持卡片与语音试听投递', async t => {
+  assert.deepEqual(socialLink('https://music.163.com/#/song?id=186016&userid=1'), {
+    url: 'https://music.163.com/song?id=186016', platform: 'netease', name: '网易云音乐'
+  });
+  assert.deepEqual(socialLink('https://y.music.163.com/m/song?id=186016'), {
+    url: 'https://music.163.com/song?id=186016', platform: 'netease', name: '网易云音乐'
+  });
+  assert.deepEqual(socialLink('https://music.163.com/#/playlist?id=998877'), {
+    url: 'https://music.163.com/playlist?id=998877', platform: 'netease', name: '网易云音乐'
+  });
+  assert.deepEqual(socialLink('https://163cn.tv/abcDEF'), {
+    url: 'https://163cn.tv/abcDEF', platform: 'netease', name: '网易云音乐'
+  });
+  assert.deepEqual(socialLink('https://www.163cn.tv/abcDEF?foo=1'), {
+    url: 'https://163cn.tv/abcDEF', platform: 'netease', name: '网易云音乐'
+  });
+  // 非作品页面与无 ID 路径必须拒绝，避免进入 worker 误报错
+  for (const bad of [
+    'https://music.163.com/download',
+    'https://music.163.com/user/home?id=123',
+    'https://music.163.com/song',
+    'https://music.163.com/#/discover/toplist',
+    'https://163cn.tv/'
+  ]) {
+    assert.equal(socialLink(bad), null, bad);
+  }
+  const cardEvent = event('', {
+    message: [{ type: 'json', data: { data: JSON.stringify({ meta: { music: { jumpUrl: 'https://y.music.163.com/m/song?id=186016' } } }) } }]
+  });
+  assert.equal(extractSocialLinks(cardEvent)[0]?.url, 'https://music.163.com/song?id=186016');
+
+  // LinkParser 校验 audio.m4a 并作为 record 类型交付给 Bot 投递
+  const dir = fixture(t);
+  let capturedInput;
+  const parser = new LinkParser(dir, {
+    worker: async input => {
+      capturedInput = input;
+      writeFileSync(join(input.directory, 'card.png'), 'card');
+      writeFileSync(join(input.directory, 'audio.m4a'), 'audio-bytes');
+      return { title: '晴天', description: '歌手：周杰伦', author: '周杰伦', images: [], card: 'card.png', audio: 'audio.m4a', timings: { mode: 'netease_song', metaMs: 12 } };
+    }
+  });
+  const s = store();
+  const bot = new Bot(s, new Conversations(), parser);
+  t.after(() => bot.close());
+  const sent = [];
+  bot.onebot = async (action, params) => {
+    sent.push({ action, message: params.message });
+    return { message_id: sent.length + 100 };
+  };
+  assert.equal(bot.receive(event('https://music.163.com/#/song?id=186016')).accepted, true);
+  await wait(() => bot.active === 0);
+  assert.equal(capturedInput.platform, 'netease');
+  assert.equal(capturedInput.allowAudio, true);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].message[0].type, 'image');
+  assert.equal(sent[1].message[0].type, 'record');
+  assert.match(sent[1].message[0].data.file, /audio\.m4a$/);
+  assert.match(bot.logs[0].message, /已发送解析与语音试听.*已附解析卡片/);
+
+  // 关闭语音开关时，worker 违规返回 audio.m4a 必须被拦截拒绝
+  await assert.rejects(
+    parser.parse({ url: 'https://music.163.com/song?id=186016', platform: 'netease', name: '网易云音乐' }, { ...s.config, linkNeteaseAudioEnabled: false }),
+    /未生成有效媒体文件/
+  );
+
+  // 群关闭视频开关且关闭语音时，纯单曲不误报“该群未开启视频解析，仅发送图文”
+  const cardOnlyParser = new LinkParser(dir, {
+    worker: async input => {
+      writeFileSync(join(input.directory, 'card.png'), 'card');
+      return { title: '纯歌', description: 'VIP 受限', author: '歌手', images: [], card: 'card.png', timings: { mode: 'netease_song', metaMs: 10 } };
+    }
+  });
+  const s2 = store();
+  s2.config.allowedGroups = [{ id: '10003', ds: true, video: false }];
+  s2.config.linkNeteaseAudioEnabled = false;
+  const bot2 = new Bot(s2, new Conversations(), cardOnlyParser);
+  t.after(() => bot2.close());
+  bot2.onebot = async () => ({ message_id: 201 });
+  assert.equal(bot2.receive(event('https://music.163.com/song?id=186017')).accepted, true);
+  await wait(() => bot2.active === 0);
+  assert.ok(!bot2.logs[0].message.includes('未开启视频解析'));
 });

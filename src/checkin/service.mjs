@@ -29,8 +29,9 @@ function privateWrite(path, data) {
 }
 
 export class CheckinService {
-  constructor(dataDir, store, { onebot, log = () => {}, adapters = createCheckinAdapters(), now = Date.now, documents, helpImage } = {}) {
+  constructor(dataDir, store, { onebot, log = () => {}, adapters = createCheckinAdapters(), now = Date.now, documents, helpImage, isQqOnline = null } = {}) {
     this.store = store; this.onebot = onebot; this.log = log; this.adapters = adapters; this.now = now;
+    this.isQqOnline = typeof isQqOnline === 'function' ? isQqOnline : null;
     // A separate renderer keeps this fixed guide independent of DS and its document switch.
     this.documents = documents || new DocumentGenerator(dataDir, {
       worker: (input, options) => runDocumentWorker({ ...input, layout: 'checkin-binding' }, options),
@@ -93,18 +94,39 @@ export class CheckinService {
     this.cancel(); return this.status();
   }
   enabled(group) { return !this.closed && this.store.config.enabled && this.state.settings.enabled && allowed(this.store.config, group); }
-  async membership(user, group) {
+  qqOnline() {
+    return this.isQqOnline ? Boolean(this.isQqOnline()) : true;
+  }
+  warnOfflineThrottled(level, message) {
+    const now = this.now();
+    if (!this.lastMembershipWarnAt || now - this.lastMembershipWarnAt > 300000) {
+      this.lastMembershipWarnAt = now;
+      this.log(level, message);
+    }
+  }
+  async membership(user, group, { allowOffline = false } = {}) {
     if (!this.enabled(group)) return false;
+    if (allowOffline && !this.qqOnline()) {
+      this.warnOfflineThrottled('info', `QQ 当前不在线，跳过群 ${group} 成员校验并继续自动签到`);
+      return true;
+    }
     try {
       const member = await this.onebot('get_group_member_info', { group_id: group, user_id: user, no_cache: true });
       return this.enabled(group) && String(member?.user_id) === user && String(member?.group_id) === group;
     } catch (error) {
+      const unavailable = Boolean(
+        error?.qqSessionInvalid
+        || error?.accountChanged
+        || (error?.code === 'ONEBOT_FAILURE'
+          ? ['auth', 'unreachable', 'timeout', 'unknown_result'].includes(error.errorKind)
+          : true)
+      );
+      if (allowOffline && unavailable) {
+        this.warnOfflineThrottled('warn', `查询群 ${group} 成员身份失败（QQ 可能不在线），继续执行自动签到：${error.message}`);
+        return this.enabled(group);
+      }
       if (error?.qqSessionInvalid || error?.code === 'ONEBOT_FAILURE') {
-        const now = this.now();
-        if (!this.lastMembershipWarnAt || now - this.lastMembershipWarnAt > 300000) {
-          this.lastMembershipWarnAt = now;
-          this.log('warn', `查询群成员身份失败，暂时跳过群 ${group} 成员校验：${error.message}`);
-        }
+        this.warnOfflineThrottled('warn', `查询群成员身份失败，暂时跳过群 ${group} 成员校验：${error.message}`);
       }
       return false;
     }
@@ -300,19 +322,25 @@ export class CheckinService {
         if (!Object.entries(member.accounts).some(([p, a]) => this.state.settings.platforms[p] && !a.needsLogin && a.last?.day !== day)) continue;
         this.active.add(user);
         try {
-          if (!await this.membership(user, member.group)) continue;
+          if (!await this.membership(user, member.group, { allowOffline: true })) continue;
           const text = await this.runMember(user, true);
-          if (text && this.enabled(member.group) && this.state.settings.notify) await this.reply({ message_type: 'private', user_id: user }, `每日签到结果\n${text}`);
+          if (text && this.enabled(member.group) && this.state.settings.notify) {
+            if (!this.qqOnline()) {
+              this.warnOfflineThrottled('info', '自动签到已完成，QQ 当前不在线，已跳过私聊结果通知');
+            } else {
+              await this.reply({ message_type: 'private', user_id: user }, `每日签到结果\n${text}`);
+            }
+          }
         } catch { this.log('warn', '自动签到或私聊回执失败，请查看签到状态'); }
         finally { this.active.delete(user); }
       }
     } finally { this.scheduled = false; }
   }
-  start() {
+  start(withAccountTask = task => task()) {
     if (this.timer || this.closed) return;
     const step = async () => {
       this.timer = null;
-      try { await this.tick(); } catch { this.log('warn', '签到任务未完成'); }
+      try { await withAccountTask(() => this.tick()); } catch { this.log('warn', '签到任务未完成'); }
       if (!this.closed) { this.timer = setTimeout(step, 60000); this.timer.unref(); }
     };
     this.timer = setTimeout(step, 1000); this.timer.unref();

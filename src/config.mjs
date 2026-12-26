@@ -79,6 +79,7 @@ export function defaultConfig() {
     documentGenerationEnabled: true,
     visionModel: 'deepseek-flash',
     linkParsingEnabled: true,
+    linkNeteaseAudioEnabled: true,
     linkTwitterProxyUrl: '',
     linkDouyinProxyUrl: '',
     linkMaxVideoMB: 400,
@@ -251,7 +252,7 @@ export function validatePatch(current, patch) {
     if ((key === 'smtpPassword' || key === 'asrApiKey' || key === 'serpApiKey') && typeof value === 'string' && !value.trim()) continue;
     if (key === 'modelProfiles') { next.modelProfiles = validateModelProfiles(value, current.modelProfiles); continue; }
     if (key === 'modelRoutes') { next.modelRoutes = value; continue; }
-    if (['enabled', 'musicEnabled', 'thinkingEnabled', 'webSearchEnabled', 'platformLookupEnabled', 'browserUseEnabled', 'reverseImageSearchEnabled', 'memoryEnabled', 'longTermMemoryEnabled', 'knowledgeBaseEnabled', 'remindersEnabled', 'customCommandsEnabled', 'webSummaryEnabled', 'forwardReadingEnabled', 'fileReadingEnabled', 'welcomeEnabled', 'pokeEnabled', 'requestNotifyAdminEnabled', 'voiceTranscriptionEnabled', 'groupContextWindowEnabled', 'imageRecognitionEnabled', 'documentGenerationEnabled', 'linkParsingEnabled', 'animePersonaEnabled', 'aemeathImpishEnabled', 'proactiveChatEnabled', 'groupFollowupEnabled', 'maxTokensUnlimited', 'openaiMaxTokensUnlimited', 'timeoutUnlimited', 'modelFallbackEnabled', 'emailAlertsEnabled', 'smtpSecure', 'billReportEnabled'].includes(key)) {
+    if (['enabled', 'musicEnabled', 'thinkingEnabled', 'webSearchEnabled', 'platformLookupEnabled', 'browserUseEnabled', 'reverseImageSearchEnabled', 'memoryEnabled', 'longTermMemoryEnabled', 'knowledgeBaseEnabled', 'remindersEnabled', 'customCommandsEnabled', 'webSummaryEnabled', 'forwardReadingEnabled', 'fileReadingEnabled', 'welcomeEnabled', 'pokeEnabled', 'requestNotifyAdminEnabled', 'voiceTranscriptionEnabled', 'groupContextWindowEnabled', 'imageRecognitionEnabled', 'documentGenerationEnabled', 'linkParsingEnabled', 'linkNeteaseAudioEnabled', 'animePersonaEnabled', 'aemeathImpishEnabled', 'proactiveChatEnabled', 'groupFollowupEnabled', 'maxTokensUnlimited', 'openaiMaxTokensUnlimited', 'timeoutUnlimited', 'modelFallbackEnabled', 'emailAlertsEnabled', 'smtpSecure', 'billReportEnabled'].includes(key)) {
       if (typeof value !== 'boolean') throw new Error(`${key} 必须是布尔值`);
     } else if (key === 'scheduledChatTimes') {
       next.scheduledChatTimes = normalizeScheduledChatTimes(value);
