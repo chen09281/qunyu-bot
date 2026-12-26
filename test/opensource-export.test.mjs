@@ -23,6 +23,8 @@ test('开源导出生成干净单提交仓库，不含历史隐私、构建产�
     assert.equal(existsSync(join(target, forbidden)), false, `不应包含 ${forbidden}`);
   }
   assert.ok(existsSync(join(target, 'README.md')));
+  assert.ok(existsSync(join(target, '.github/workflows/ci.yml')));
+  assert.ok(existsSync(join(target, '.github/workflows/release.yml')));
   assert.ok(existsSync(join(target, 'docs/ds-persona.md')));
   assert.ok(existsSync(join(target, 'docs/delivery/README.md')));
   assert.match(readFileSync(join(target, 'src/config.mjs'), 'utf8'), /export const adminUsername = 'admin';/);

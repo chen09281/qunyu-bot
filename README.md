@@ -113,6 +113,8 @@
 
 ## 三、快速开始
 
+> **预构建发布包与 Docker 镜像**：推送 `v*` 版本标签（或在 GitHub Actions 中手动触发 `Release & Docker Package`）会自动在 **Releases** 生成 `ubuntu.tar.gz` / `portable.zip` 预构建下载包及 `SHA256SUMS.txt`，并在 **Packages (GHCR)** 发布 `ghcr.io/<owner>/<repo>:<tag>` 与 `:latest` Docker 镜像（见 [.github/workflows/release.yml](.github/workflows/release.yml)）。
+
 ### 1. Docker 一体化部署（推荐，全功能开箱即用）
 
 完整运行（含 NapCat QQ 客户端、Python 解析依赖、FFmpeg 与无头浏览器）推荐使用 Docker：

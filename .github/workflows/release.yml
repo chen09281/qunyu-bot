@@ -1,0 +1,160 @@
+name: Release & Docker Package
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布标签（例如 v1.1.0；留空时自动读取 package.json 版本）'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release-assets:
+    name: Build & Publish Release Archives
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Resolve and validate release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VER=$(node -p "require('./package.json').version")
+            TAG="v${VER}"
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "无效的发布标签：$TAG" >&2
+            exit 1
+          fi
+          IMAGE="ghcr.io/$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies and build frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Build Ubuntu & portable archives
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          IMAGE_NAME: ${{ steps.meta.outputs.image }}
+        run: |
+          npm run package:ubuntu
+          rm -rf /tmp/delivery-out dist-release
+          node scripts/package-delivery.mjs /tmp/delivery-out
+          mkdir -p dist-release
+          cp release/qq-bot-ubuntu.tar.gz "dist-release/qunyu-bot-${RELEASE_TAG}-ubuntu.tar.gz"
+          PORTABLE_ZIP=$(find /tmp/delivery-out -maxdepth 1 -name '*.zip' | head -n 1)
+          test -n "$PORTABLE_ZIP"
+          cp "$PORTABLE_ZIP" "dist-release/qunyu-bot-${RELEASE_TAG}-portable.zip"
+          (cd dist-release && sha256sum qunyu-bot-* > SHA256SUMS.txt)
+          python3 - <<'PY'
+          import os, pathlib, re, textwrap
+          tag = os.environ['RELEASE_TAG']
+          image = os.environ['IMAGE_NAME']
+          text = pathlib.Path('CHANGELOG.md').read_text(encoding='utf-8')
+          m = re.search(r'(^## [^\n]+\n.*?)(?=\n## |\Z)', text, re.S | re.M)
+          section = m.group(1).strip() if m else '详见仓库 CHANGELOG.md。'
+          notes = textwrap.dedent(f"""\
+              ## 下载与使用
+
+              - **`qunyu-bot-{tag}-ubuntu.tar.gz`**：Ubuntu / WSL2 部署包（已预构建前端），解压后执行 `sudo bash ubuntu.sh deploy` 即可部署。
+              - **`qunyu-bot-{tag}-portable.zip`**：通用便携交付包（含预构建前端与中文启动文档）。
+              - **`SHA256SUMS.txt`**：校验命令 `sha256sum -c SHA256SUMS.txt`。
+
+              ### Docker 镜像（GitHub Packages）
+
+              ```bash
+              docker pull {image}:{tag}
+              docker pull {image}:latest
+              ```
+
+              ---
+
+              __CHANGELOG_SECTION__
+              """).replace('__CHANGELOG_SECTION__', section)
+          pathlib.Path('dist-release/RELEASE_NOTES.md').write_text(notes, encoding='utf-8')
+          PY
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --title "Qunyu Bot ${RELEASE_TAG}" --notes-file dist-release/RELEASE_NOTES.md
+            gh release upload "$RELEASE_TAG" dist-release/qunyu-bot-* dist-release/SHA256SUMS.txt --clobber
+          else
+            gh release create "$RELEASE_TAG" dist-release/qunyu-bot-* dist-release/SHA256SUMS.txt \
+              --title "Qunyu Bot ${RELEASE_TAG}" \
+              --notes-file dist-release/RELEASE_NOTES.md
+          fi
+
+  docker-package:
+    name: Build & Push GHCR Docker Image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve image metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VER=$(node -p "require('./package.json').version")
+            TAG="v${VER}"
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "无效的发布标签：$TAG" >&2
+            exit 1
+          fi
+          IMAGE="ghcr.io/$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.image }}:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=群屿 QQ 机器人（Qunyu Bot）
+            org.opencontainers.image.version=${{ steps.meta.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

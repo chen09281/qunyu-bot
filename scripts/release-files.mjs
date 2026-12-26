@@ -3,7 +3,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const commonFiles = ['src', 'frontend', 'test', 'scripts', 'tools/qq-sms-login', 'tools/qq-gui-auth', 'package.json', 'package-lock.json',
+const commonFiles = ['.github', 'src', 'frontend', 'test', 'scripts', 'tools/qq-sms-login', 'tools/qq-gui-auth', 'package.json', 'package-lock.json',
   'vite.config.mjs', 'Dockerfile', 'requirements-parser.txt', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md', 'README.md',
   '.dockerignore', '.gitignore', '.env.example', '.env.ubuntu.example', 'compose.yaml', 'compose.integrated.yaml', 'compose.ubuntu.yaml', 'compose.rsshub.yaml', 'compose.qq-sms.yaml', 'compose.qq-gui-auth.yaml', 'ubuntu.sh'];
 const deliveryDocs = ['UBUNTU.md', 'RUNBOOK.md', 'napcat-diagnostics.md', 'qq-gui-auth.md', 'checkin.md', 'subscriptions.md', 'tavern.md', 'health-planner.md', 'apple-watch-api.md', 'apple-watch-metrics.md', 'apple-watch-shortcut.md', 'fun-and-games.md', 'model-library.md', 'token-usage-and-pricing.md', 'help-visuals.md', 'music-and-web-search.md', 'private-chat.md', 'images.md', 'rsshub-maintenance.md', 'delivery'];
@@ -20,7 +20,8 @@ function copyFiltered(source, destination) {
 export function copyReleaseSource(destination) {
   if (!existsSync(join(projectRoot, 'dist/index.html'))) throw new Error('缺少构建好的前端，请先运行 npm run build');
   mkdirSync(destination, { recursive: true });
-  for (const file of [...commonFiles, '.githooks', 'dist']) copyFiltered(join(projectRoot, file), join(destination, file));
+  for (const file of [...commonFiles, 'dist']) copyFiltered(join(projectRoot, file), join(destination, file));
+  if (existsSync(join(projectRoot, '.githooks'))) copyFiltered(join(projectRoot, '.githooks'), join(destination, '.githooks'));
   mkdirSync(join(destination, 'docs'));
   for (const file of deliveryDocs) copyFiltered(join(projectRoot, 'docs', file), join(destination, 'docs', file));
 }

@@ -8,6 +8,7 @@
 - **每日自动签到支持 QQ 离线执行**：定时自动签到在 QQ 账号退出或不在线（及群成员查询因离线不可用）时继续执行并持久化签到结果，跳过无效私聊通知；OneBot 在线且明确退群以及手动私聊指令仍保持严格群成员校验。
 - **网易云解析与会话隔离加固**：网易云专辑切换 `/api/v1/album/`、电台接入 `/api/dj/program/detail`、MV 纳入视频并发槽、音频转码限制协议与线程并区分 VIP 受限与网络异常；加固多 QQ 会话与跨群共享解析隔离及脱敏运行指标持久化。
 - **开源脱敏清理**：清理 README 与测试用例中的部署账号名及示例群号/QQ 号，通过全量隐私导出校验。
+- **GitHub Releases 与 GHCR Packages 自动发布流水线**：新增 `.github/workflows/release.yml`，推送 `v*` 标签或手动触发即可自动构建并上传 `ubuntu.tar.gz`、`portable.zip`、`SHA256SUMS.txt` 至 Releases，并推送 `linux/amd64` Docker 镜像至 GitHub Packages；适配 `scripts/release-files.mjs` 使不含 `.githooks` 的开源仓库同样可直接导出打包。
 
 ## 未发布 · 2026-12-12
 
